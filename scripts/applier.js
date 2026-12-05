@@ -335,8 +335,42 @@
       if (isHalted) return { success: false, reason: 'halted' };
       stepCount++;
 
-      container = window.NaukriFormFiller?.getActiveContainer() || container;
+      const prevContainer = container;
+      if (window.NaukriFormFiller?.isApplicationSubmitted(document)) {
+        log('🎉 Confirmation detected: Application submitted successfully!', 'success');
+        playAudioChime();
+        if (!isStandalone && prevContainer && prevContainer !== document.body) {
+          window.NaukriFormFiller?.closeModal(prevContainer);
+        }
+        return { success: true };
+      }
+
+      const isDrawerOpen = (el) => {
+        if (!el || el === document.body || !el.isConnected) return false;
+        if (el.classList?.contains('chatbot_leftHide') || el.classList?.contains('chatbot_Hidden')) return false;
+        const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+        if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return false;
+        return true;
+      };
+
+      const activeContainer = window.NaukriFormFiller?.getActiveContainer();
+      const activeOpen = isDrawerOpen(activeContainer) ? activeContainer : null;
+      const prevOpen = isDrawerOpen(prevContainer) ? prevContainer : null;
+      container = activeOpen || prevOpen;
+
       if (!container || container === document.body) {
+        if (prevContainer && prevContainer !== document.body) {
+          // Drawer closed/collapsed (e.g. Naukri chatbot auto-CLOSE after final answer) — wait for confirmation
+          const closePollStart = Date.now();
+          while (Date.now() - closePollStart < 5000) {
+            await sleep(350);
+            if (window.NaukriFormFiller?.isApplicationSubmitted(document)) {
+              log('🎉 Confirmation detected after drawer closed: Application submitted successfully!', 'success');
+              playAudioChime();
+              return { success: true };
+            }
+          }
+        }
         log('✍️ Application drawer not detected. Keeping page open.', 'warning');
         return { success: false, reason: 'unresolved_fields' };
       }
@@ -421,11 +455,12 @@
 
       if (advRes?.action === 'submitted') {
         log('⚡ Clicked Submit Application button!', 'info');
-        // Poll for submission confirmation for up to 4 seconds
+        // Poll for submission confirmation (in container OR document after auto-close) for up to 5 seconds
         const pollStart = Date.now();
-        while (Date.now() - pollStart < 4000) {
-          await sleep(500);
-          if (window.NaukriFormFiller?.isApplicationSubmitted(container)) {
+        while (Date.now() - pollStart < 5000) {
+          await sleep(400);
+          if (window.NaukriFormFiller?.isApplicationSubmitted(container) ||
+              window.NaukriFormFiller?.isApplicationSubmitted(document)) {
             log('🎉 Confirmation detected: Application submitted successfully!', 'success');
             playAudioChime();
             if (!isStandalone) window.NaukriFormFiller?.closeModal(container);
@@ -1074,7 +1109,11 @@
     }
 
     if (request.action === 'EXECUTE_DETAIL_APPLY') {
-      initializeDetailPageHandler(true);
+      if (window.location.pathname.includes('/myapply/saveApply') || window.location.href.includes('/saveApply')) {
+        handleSaveApplyPage();
+      } else {
+        initializeDetailPageHandler(true);
+      }
       sendResponse({ status: 'started' });
       return true;
     }
@@ -1284,7 +1323,28 @@
     log(`⚡ Clicking Apply button for "${title}" at "${company}"...`, 'info');
     setBtnUi('⚡ Opening application...', '#10b981', true);
     window.NaukriFormFiller?.triggerHumanClick(applyBtn);
-    await sleep(1500);
+
+    // Poll up to 5.5s for 1-click confirmation (#already-applied / toast), login modal, or chatbot/drawer mount
+    await sleep(900);
+    const postClickStart = Date.now();
+    while (Date.now() - postClickStart < 4600) {
+      const lm = document.querySelector('#login-modal, div[class*="auth-modal"], div[class*="login-container"]');
+      if (lm && (lm.offsetWidth > 0 || window.getComputedStyle(lm).display !== 'none')) break;
+      if (window.NaukriFormFiller?.isApplicationSubmitted()) break;
+
+      const activeDrawer = window.NaukriFormFiller?.getActiveContainer();
+      if (activeDrawer && activeDrawer !== document.body &&
+          !activeDrawer.classList?.contains('chatbot_Hidden') &&
+          !activeDrawer.classList?.contains('chatbot_leftHide')) {
+        await sleep(500); // Allow chatbot content/options inside drawer to mount
+        break;
+      }
+
+      const btnStillThere = Boolean(document.getElementById('apply-button'));
+      if (isHalted && !isManual && Date.now() - postClickStart >= 1600) break;
+      if (btnStillThere && Date.now() - postClickStart >= 3000) break;
+      await sleep(300);
+    }
 
     // Check if clicking Apply prompted an unexpected login modal (e.g. session expired)
     const loginModal = document.querySelector('#login-modal, div[class*="auth-modal"], div[class*="login-container"]');
@@ -1341,6 +1401,40 @@
       const saveReason = contactInfo.hasContact
         ? `Incomplete: ${failReason} + 📞 Direct Contact: ${contactInfo.summary}`
         : `Incomplete: ${failReason}`;
+
+      // Final safety check before marking as Saved: never downgrade an already-confirmed application
+      let postWizardConfirmed = Boolean(window.NaukriFormFiller?.isApplicationSubmitted());
+      if (!postWizardConfirmed) {
+        const recheckStart = Date.now();
+        while (Date.now() - recheckStart < 2000) {
+          await sleep(350);
+          if (window.NaukriFormFiller?.isApplicationSubmitted()) {
+            postWizardConfirmed = true;
+            break;
+          }
+        }
+      }
+      if (postWizardConfirmed) {
+        log(`🎉 Applied successfully to "${title}" at "${company}"!`, 'success');
+        playAudioChime();
+        setBtnUi('🎉 Applied!', '#059669', false);
+        const confirmedLoc = document.querySelector('[class*="jhc__location"], [class*="loc"]')?.textContent?.trim() || '';
+        const confirmedSal = document.querySelector('[class*="jhc__salary"], [class*="salary"]')?.textContent?.trim() || '';
+        await sendRuntimeMessage({
+          action: 'JOB_APPLIED',
+          job: {
+            id: jobId,
+            title,
+            company,
+            location: confirmedLoc,
+            salary: confirmedSal,
+            url: jobUrl,
+            appliedVia: 'Auto-Apply (Confirmed)',
+            contactInfo
+          }
+        });
+        return finishDetail('applied', null, false);
+      }
 
       await sendRuntimeMessage({
         action: 'SAVE_JOB',
@@ -1573,11 +1667,56 @@
     setTimeout(handleSaveApplyPage, 600);
   }
 
+  let saveApplyHandled = false;
+
   // Dedicated handler for Naukri's saveApply error / confirmation landing page
   async function handleSaveApplyPage() {
-    const pageText = (document.body?.innerText || '').toLowerCase();
+    if (saveApplyHandled) return;
+    saveApplyHandled = true;
+
     const ctx = await sendRuntimeMessage({ action: 'GET_TAB_CONTEXT' });
     const isPendingChild = Boolean(ctx?.isPendingDetailTab);
+
+    let urlConfirmStatus = null;
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const rawResp = sp.get('multiApplyResp');
+      if (rawResp) {
+        const parsed = JSON.parse(decodeURIComponent(rawResp));
+        const entries = Object.values(parsed || {});
+        if (entries.some((e) => Number(e?.status) === 200 || /success|applied/i.test(String(e?.message || e?.statusMessage || '')))) {
+          urlConfirmStatus = 'confirmed';
+        } else if (entries.some((e) => /limit|quota|error|fail|expired|closed/i.test(String(e?.message || e?.error || '')))) {
+          urlConfirmStatus = 'error';
+        }
+      }
+    } catch (_) {}
+
+    const saveApplySuccessPhrases = [
+      'applied successfully', 'application sent', 'successfully applied',
+      'thank you for applying', 'thanks for applying', 'your application has been submitted',
+      'you have applied', 'you have successfully applied', 'application submitted',
+      'application has been sent', 'application received', 'applied to ',
+      'job applied', 'congratulations'
+    ];
+    const saveApplyErrorPhrases = [
+      'daily limit', 'quota exceeded', 'unable to apply', 'could not apply',
+      'limit reached', 'apply limit', 'something went wrong', 'application failed',
+      'job has expired', 'no longer accepting'
+    ];
+
+    const getBodyTextLower = () => ((document.body?.innerText ?? document.body?.textContent ?? '')).toLowerCase();
+    let pageText = getBodyTextLower();
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 7500) {
+      pageText = getBodyTextLower();
+      const hasSuccessUi = saveApplySuccessPhrases.some((p) => pageText.includes(p)) ||
+        Boolean(document.querySelector('#already-applied, .already-applied, [class*="apply-success" i], [class*="applied-success" i]'));
+      const hasErrorUi = saveApplyErrorPhrases.some((p) => pageText.includes(p));
+      if ((hasSuccessUi || hasErrorUi) && pageText.trim().length > 10) break;
+      if (urlConfirmStatus === 'confirmed' && Date.now() - waitStart >= 1500) break;
+      await sleep(350);
+    }
 
     const isRejected = pageText.includes('your application was not accepted') ||
                        pageText.includes('application was not accepted') ||
@@ -1622,11 +1761,22 @@
         });
       }
     } else if (
+      urlConfirmStatus === 'confirmed' ||
       pageText.includes('applied successfully') ||
       pageText.includes('application sent') ||
       pageText.includes('successfully applied') ||
       pageText.includes('thank you for applying') ||
-      pageText.includes('your application has been submitted')
+      pageText.includes('thanks for applying') ||
+      pageText.includes('your application has been submitted') ||
+      pageText.includes('you have applied') ||
+      pageText.includes('you have successfully applied') ||
+      pageText.includes('application submitted') ||
+      pageText.includes('application has been sent') ||
+      pageText.includes('application received') ||
+      pageText.includes('applied to ') ||
+      pageText.includes('job applied') ||
+      pageText.includes('congratulations') ||
+      (isPendingChild && (pageText.includes('already applied') || Boolean(document.querySelector('#already-applied, .already-applied'))))
     ) {
       log('🎉 Application confirmed on saveApply page!', 'success');
       playAudioChime();

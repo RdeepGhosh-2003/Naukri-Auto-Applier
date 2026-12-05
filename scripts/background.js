@@ -805,9 +805,16 @@ chrome.tabs.onRemoved.addListener(async (closedTabId) => {
 });
 
 // Backup signal for detail tab execution when page completes loading
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (pendingDetailApplies.has(tabId) && changeInfo.status === 'complete') {
-    chrome.tabs.sendMessage(tabId, { action: 'EXECUTE_DETAIL_APPLY' }).catch(() => {});
+    const tabUrl = changeInfo.url || tab?.url || '';
+    // Never trigger detail apply flow on saveApply confirmation/error pages or login pages
+    if (/\/myapply\/saveApply|\/saveApply|nlogin\/login/i.test(tabUrl)) {
+      return;
+    }
+    if (!tabUrl || /\/job-listings|\/job-desc/i.test(tabUrl)) {
+      chrome.tabs.sendMessage(tabId, { action: 'EXECUTE_DETAIL_APPLY' }).catch(() => {});
+    }
   }
 });
 

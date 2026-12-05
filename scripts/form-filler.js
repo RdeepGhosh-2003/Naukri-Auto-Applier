@@ -6,10 +6,9 @@
 
 (function () {
   const CONTAINER_SELECTORS = [
-    '#chatbot-container',
+    '.chatbot_Drawer',
+    '.chatbot_DrawerContentWrapper',
     '#custom-resume',
-    '[id*="chatbot"]',
-    '[id*="custom-resume"]',
     '[id*="apply-drawer"]',
     '[id*="apply_drawer"]',
     '.naukri-drawer',
@@ -25,8 +24,11 @@
     'section[class*="drawer"]',
     'aside[class*="drawer"]',
     'div[class*="modal"]',
+    '#chatbot-container',
+    '[id*="chatbot"]',
     'div[class*="chatbot"]',
     'div[class*="chat-"]',
+    '[id*="custom-resume"]',
     'div.apply-message',
     'div.tuple-apply',
     'div[role="dialog"]',
@@ -88,6 +90,16 @@
 
   function isContainerVisible(el) {
     if (!isElementVisible(el)) return false;
+    if (el.classList?.contains('chatbot_leftHide') || el.classList?.contains('chatbot_Hidden')) {
+      return false;
+    }
+    if (el.id === 'chatbot-container') {
+      const innerDrawer = el.querySelector('.chatbot_Drawer');
+      if (innerDrawer && !isElementVisible(innerDrawer)) return false;
+      if (innerDrawer && (innerDrawer.classList?.contains('chatbot_leftHide') || innerDrawer.classList?.contains('chatbot_Hidden'))) {
+        return false;
+      }
+    }
     if (el.classList?.contains('naukri-drawer') && document.querySelector('.naukri-drawer.open') && !el.classList.contains('open')) {
       return false;
     }
@@ -897,12 +909,14 @@
     // Rule 3: Salary & CTC (from profile)
     if (!ans) {
       if (qText.includes('current ctc') || qText.includes('current salary') || qText.includes('fixed ctc') || qText.includes('present salary') || qText.includes('fixed annual')) {
-        if (profile.work?.currentRole?.currentSalary) {
-          ans = String(profile.work.currentRole.currentSalary);
+        const curSal = profile.work?.currentRole?.currentSalary ?? profile.currentCtc;
+        if (curSal !== undefined && curSal !== null && String(curSal).trim() !== '') {
+          ans = String(curSal);
         }
       } else if (qText.includes('expected ctc') || qText.includes('expected salary') || qText.includes('desired salary')) {
-        if (profile.work?.targetRole?.expectedSalary) {
-          ans = String(profile.work.targetRole.expectedSalary);
+        const expSal = profile.work?.targetRole?.expectedSalary ?? profile.expectedCtc;
+        if (expSal !== undefined && expSal !== null && String(expSal).trim() !== '') {
+          ans = String(expSal);
         }
       }
     }
@@ -966,18 +980,20 @@
     }
     container.dataset.lastAnsweredBotQ = qText;
 
-    // Click send icon or trigger Enter submission
+    // Click send icon or Naukri chatbot Save (.sendMsg) button, or trigger Enter submission
     const sendBtn = container.querySelector(
+      '.send .sendMsg, .sendMsg, [id*="sendMsg_"], ' +
       'button[class*="send" i], [class*="send-icon" i], [class*="sendBtn" i], [aria-label*="send" i], ' +
       'button[type="submit"], [class*="enter" i], svg[class*="send" i]'
     ) || chatInput.nextElementSibling;
 
-    if (sendBtn && sendBtn !== chatInput && isElementVisible(sendBtn)) {
+    const sendDisabled = sendBtn && (sendBtn.classList?.contains('disabled') || sendBtn.closest?.('.disabled'));
+    if (sendBtn && sendBtn !== chatInput && !sendDisabled && isElementVisible(sendBtn)) {
       triggerHumanClick(sendBtn);
     } else {
-      const chatBarSaveBtn = Array.from((chatInput.parentElement || container).querySelectorAll('button, [role="button"], div[class*="btn" i]'))
+      const chatBarSaveBtn = Array.from(container.querySelectorAll('.sendMsg, button, [role="button"], div[class*="btn" i]'))
         .find(b => {
-          if (b === chatInput || !isElementVisible(b)) return false;
+          if (b === chatInput || b.classList?.contains('sendMsgbtn_container') || b.closest?.('.disabled') || !isElementVisible(b)) return false;
           const t = (b.textContent || b.value || '').toLowerCase().trim();
           return t === 'save' || t === 'send' || t === 'next' || t === 'submit';
         });
@@ -1071,7 +1087,7 @@
 
   // Auto-Learn manual user edits into profile (ignores programmatic bot fills)
   function attachAutoLearnListeners(container) {
-    if (!container || container.dataset.naukriAutoLearnAttached) return;
+    if (!container || !container.dataset || container.dataset.naukriAutoLearnAttached) return;
     container.dataset.naukriAutoLearnAttached = 'true';
 
     // 1. Listen for changes on inputs, textareas, selects
@@ -1390,9 +1406,10 @@
     }
 
     const buttons = Array.from(container.querySelectorAll(
-      'button, a[role="button"], input[type="submit"], [role="button"], div[class*="btn" i], div[class*="button" i], [class*="apply-btn" i]'
+      '.sendMsg, button, a[role="button"], input[type="submit"], [role="button"], div[class*="btn" i], div[class*="button" i], [class*="apply-btn" i]'
     )).filter(b => {
       if (!isElementVisible(b)) return false;
+      if (b.classList.contains('sendMsgbtn_container') || b.closest('.disabled')) return false;
       if (b.classList.contains('close') || b.getAttribute('aria-label') === 'Close' || b.closest('.crossIcon, [class*="close" i]')) return false;
       if (b.id === 'naukri-btn-instant-apply' || b.closest('#naukri-auto-applier-pill') || b.closest('#naukri-standalone-auto-apply-btn')) return false;
       if (b.id === 'apply-button' || b.classList.contains('apply-button')) return false;
@@ -1524,7 +1541,7 @@
       return false;
     }
 
-    const successRegex = /(applied successfully|application sent|successfully applied|you have applied to this job|application submitted|your application has been submitted|application has been sent|thank you for applying)/i;
+    const successRegex = /(applied successfully|application sent|successfully applied|you have applied to this job|you have successfully applied|you have applied|application submitted|your application has been submitted|application has been sent|application received|we have received your application|your response has been recorded|your responses have been saved|thank you for applying|thanks for applying)/i;
     if (
       successRegex.test(scopeText) ||
       successRegex.test(docText) ||
@@ -1534,10 +1551,30 @@
     }
 
     // Check if detail page Apply button transitioned to #already-applied or "Applied"
+    // Scope header applied checks to job header first so Similar Jobs badges never cause false positives
+    const headerAppliedEl = document.querySelector(
+      '#job_header #already-applied, #job_header .already-applied, [class*="job-header"] #already-applied, [class*="job-header"] .already-applied, [class*="jd-header"] .already-applied, [class*="apply-button-container"] [id*="already-applied"]'
+    );
     const alreadyEl = document.getElementById('already-applied') ||
-                      document.querySelector('.already-applied, [id*="already-applied"]');
-    if (alreadyEl && isElementVisible(alreadyEl)) {
-      return true;
+                      headerAppliedEl ||
+                      document.querySelector('[id*="already-applied"]');
+    if (alreadyEl) {
+      const st = window.getComputedStyle ? window.getComputedStyle(alreadyEl) : null;
+      const notHidden = !st || (st.display !== 'none' && st.visibility !== 'hidden');
+      const applyBtnGone = !document.getElementById('apply-button');
+      if (isElementVisible(alreadyEl) || (notHidden && applyBtnGone)) {
+        return true;
+      }
+    }
+
+    // Check confirmation banners / toasts outside the drawer scope as well
+    const toastNodes = document.querySelectorAll(
+      '[class*="toast" i], [role="alert"], [class*="snackbar" i], [class*="apply-status" i], [class*="applySuccess" i]'
+    );
+    for (const node of toastNodes) {
+      if (isElementVisible(node) && successRegex.test(node.textContent || '')) {
+        return true;
+      }
     }
 
     const applyBtn = document.getElementById('apply-button') ||
