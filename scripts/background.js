@@ -15,6 +15,22 @@ function getLocalDateKey(d = new Date()) {
 const notificationTabMap = new Map();
 const pendingDetailApplies = new Map();
 
+// Seed default_profile.json on extension install/startup if userProfile is missing
+async function ensureDefaultProfileInitialized() {
+  try {
+    const data = await chrome.storage.local.get(['userProfile']);
+    if (!data.userProfile) {
+      const res = await fetch(chrome.runtime.getURL('data/default_profile.json'));
+      if (res.ok) {
+        const defaultProfile = await res.json();
+        await chrome.storage.local.set({ userProfile: defaultProfile });
+      }
+    }
+  } catch (err) {
+    console.warn('[Background] Could not seed default profile:', err);
+  }
+}
+
 // Helper to push live log message to storage and broadcast to popup
 async function appendSessionLog(message, type = 'info') {
   const timestamp = new Date().toLocaleTimeString();
@@ -287,6 +303,11 @@ async function handleResumeAutoApply() {
   await appendSessionLog(`▶️ Auto-Apply session resumed. Continuing search...`, 'info');
   chrome.runtime.sendMessage({ action: 'SESSION_RESUMED', session }).catch(() => {});
 
+  // Notify any paused detail tabs first, then the main crawl tab
+  for (const childTabId of pendingDetailApplies.keys()) {
+    chrome.tabs.sendMessage(childTabId, { action: 'RESUME_AUTO_APPLY' }).catch(() => {});
+  }
+
   if (session.tabId) {
     chrome.tabs.sendMessage(session.tabId, { action: 'RESUME_AUTO_APPLY' }).catch(() => {});
   }
@@ -294,10 +315,14 @@ async function handleResumeAutoApply() {
   return { success: true };
 }
 
-async function handleQueryResultsFinished() {
+async function handleQueryResultsFinished(senderTabId = null) {
   const data = await chrome.storage.local.get(['autoApplySession']);
   const session = data.autoApplySession;
-  if (!session || !session.isRunning) return;
+  if (!session || !session.isRunning || session.isPaused) return;
+  if (senderTabId && session.tabId && senderTabId !== session.tabId) {
+    console.log(`[Background] Ignoring QUERY_RESULTS_FINISHED from non-session tab ${senderTabId} (active crawl tab is ${session.tabId})`);
+    return;
+  }
 
   const queue = session.queryQueue || [];
   const nextIndex = (session.currentQueryIndex || 0) + 1;
@@ -458,7 +483,7 @@ async function handleApplyJobInTab(job, senderTabId, settings = {}) {
       // Create child tab in background (active: false prevents interrupting user's focus)
       const childTab = await chrome.tabs.create({ url: targetUrl, active: false });
 
-      // 30-second timeout in case page hangs or has slow network
+      // 90-second timeout so multi-step questionnaires and slow pages do not prematurely abort
       const timeoutId = setTimeout(async () => {
         if (pendingDetailApplies.has(childTab.id)) {
           pendingDetailApplies.delete(childTab.id);
@@ -470,7 +495,7 @@ async function handleApplyJobInTab(job, senderTabId, settings = {}) {
           });
           resolve({ status: 'saved', reason: 'timeout' });
         }
-      }, 30000);
+      }, 90000);
 
       pendingDetailApplies.set(childTab.id, {
         resolve,
@@ -541,13 +566,6 @@ async function handleDetailApplyFinished(childTabId, request) {
         await chrome.tabs.remove(childTabId);
       } catch (_) {}
 
-      if (request.status === 'saved' && request.reason) {
-        await appendSessionLog(
-          `📋 Saved listing "${entry.job.title}" (${request.reason}) — continuing search...`,
-          'info'
-        );
-      }
-
       // Ensure search tab stays active if it was open
       if (entry.sourceTabId) {
         try {
@@ -581,9 +599,27 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === 'QUERY_RESULTS_FINISHED') {
-    handleQueryResultsFinished()
+    handleQueryResultsFinished(sender.tab?.id || null)
       .then(() => sendResponse({ success: true }))
       .catch(err => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  if (request.action === 'SESSION_COMPLETED') {
+    handleSessionCompleted()
+      .then(() => sendResponse({ success: true }))
+      .catch(err => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  if (request.action === 'GET_TAB_CONTEXT') {
+    chrome.storage.local.get(['autoApplySession'], (data) => {
+      const session = data.autoApplySession || null;
+      const tabId = sender.tab?.id || null;
+      const isCrawlTab = Boolean(session && session.isRunning && !session.isPaused && tabId && session.tabId === tabId);
+      const isPendingDetailTab = Boolean(tabId && pendingDetailApplies.has(tabId));
+      sendResponse({ tabId, isCrawlTab, isPendingDetailTab, session });
+    });
     return true;
   }
 
@@ -634,6 +670,20 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const tabId = sender.tab.id;
     const notifId = `captcha_${tabId}_${Date.now()}`;
     notificationTabMap.set(notifId, { tabId });
+
+    // Pause child tab timeout and focus tab if CAPTCHA occurs inside a background detail tab
+    if (pendingDetailApplies.has(tabId)) {
+      const pending = pendingDetailApplies.get(tabId);
+      if (pending?.timeoutId) clearTimeout(pending.timeoutId);
+      chrome.tabs.update(tabId, { active: true }).catch(() => {});
+    }
+
+    chrome.storage.local.get(['autoApplySession'], (data) => {
+      if (data.autoApplySession && data.autoApplySession.isRunning) {
+        data.autoApplySession.isPaused = true;
+        chrome.storage.local.set({ autoApplySession: data.autoApplySession }).catch(() => {});
+      }
+    });
 
     chrome.tabs.sendMessage(tabId, { action: 'PLAY_ALERT_CHIME' }).catch(() => {});
 
@@ -722,10 +772,12 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   }
 });
 
-// Initial startup reconciliation
+// Initial startup reconciliation & default profile seed
 chrome.runtime.onInstalled.addListener(() => {
+  ensureDefaultProfileInitialized();
   reconcileAnalyticsHistory();
 });
 chrome.runtime.onStartup.addListener(() => {
+  ensureDefaultProfileInitialized();
   reconcileAnalyticsHistory();
 });

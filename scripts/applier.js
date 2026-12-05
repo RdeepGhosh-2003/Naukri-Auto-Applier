@@ -195,6 +195,19 @@
     if (oldBtn) oldBtn.remove();
   }
 
+  function sendRuntimeMessage(payload) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(payload, (resp) => {
+          void chrome.runtime.lastError;
+          resolve(resp || null);
+        });
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
   function log(message, type = 'info') {
     console.log(`[Naukri Auto-Applier] ${message}`);
     chrome.runtime.sendMessage({ action: 'APPEND_LOG', message, logType: type }).catch(() => {});
@@ -368,12 +381,25 @@
       }
 
       // Fill current step fields (pass container)
-      const fillRes = window.NaukriFormFiller?.fillCurrentStep(profile, container);
+      const fillRes = await window.NaukriFormFiller?.fillCurrentStep(profile, container);
       if (fillRes?.filled > 0) {
         log(`Step ${stepCount}: Auto-filled ${fillRes.filled} question(s).`, 'success');
         stuckAttempts = 0;
       }
       await humanDelay(settings?.stepDelayMs || 800);
+
+      // If chatbot just submitted a text reply, wait for the next bot bubble or confirmation
+      if (fillRes?.chatbotSent) {
+        await sleep(1200);
+        if (window.NaukriFormFiller?.isApplicationSubmitted(container)) {
+          log('🎉 Confirmation detected: Application submitted successfully!', 'success');
+          playAudioChime();
+          await sleep(1000);
+          if (!isStandalone) window.NaukriFormFiller?.closeModal(container);
+          return { success: true };
+        }
+        continue;
+      }
 
       // Check if mandatory questions remain unanswered before advancing/submitting
       if (window.NaukriFormFiller?.hasUnansweredQuestions && window.NaukriFormFiller.hasUnansweredQuestions(container)) {
@@ -386,7 +412,7 @@
       // Advance or Submit
       const advRes = await window.NaukriFormFiller?.advanceOrSubmit(container);
 
-      if (advRes?.action === 'unresolved' || advRes?.action === 'none') {
+      if (advRes?.action === 'unresolved') {
         log('✍️ Screening questions require your input. Keeping drawer open for you to answer.', 'warning');
         playAudioChime();
         // NEVER call closeModal! Leave the drawer open for user to answer and submit!
@@ -409,6 +435,7 @@
         stuckAttempts = 0;
       } else if (advRes?.action === 'advanced') {
         log('Advanced to next step...', 'info');
+        if (container?.dataset) delete container.dataset.lastAnsweredBotQ;
         await sleep(1500);
         stuckAttempts = 0;
       } else {
@@ -418,13 +445,13 @@
           await sleep(1500);
         } else {
           stuckAttempts++;
-          if (stuckAttempts >= 4) {
+          if (stuckAttempts >= 3) {
             log('✍️ Wizard could not resolve all required fields automatically. Keeping drawer open.', 'warning');
             playAudioChime();
             // NEVER call closeModal! Leave the drawer open for user to answer and submit!
             return { success: false, reason: 'unresolved_fields' };
           }
-          await sleep(1500);
+          await sleep(1200);
         }
       }
     }
@@ -439,7 +466,7 @@
   }
 
   // Process a single job card tuple
-  async function processJobTuple(card, profile, settings) {
+  async function processJobTuple(card, profile, settings, activeQuery = '') {
     if (isHalted) return 'halted';
 
     card.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -467,15 +494,27 @@
     const salEl = card.querySelector('.sal-wrap span.sal, li.salary span, .salwdth, span[class*="sal"], span.ni-job-tuple-icon-salary');
     const salaryText = (salEl?.textContent || '').trim();
 
-    const locEl = card.querySelector('.loc-wrap span.loc, li.location span, .locwdth, span[class*="loc"], span.ni-job-tuple-icon-location');
+    const locEl = card.querySelector('.loc-wrap span.loc, li.location span, .locWdth, .locwdth, span[class*="loc"], span.ni-job-tuple-icon-location');
     const location = (locEl?.textContent || '').trim();
 
     const descEl = card.querySelector('.job-desc, div[class*="job-desc"], ul.tags-gt');
     const cardDesc = (descEl?.textContent || '').trim();
 
+    const postDayEl = card.querySelector('.job-post-day, [class*="job-post-day"]');
+    const postDayText = (postDayEl?.textContent || '').trim();
+
     const jobUrl = titleEl?.href || window.location.href;
 
     log(`🔍 Inspecting: "${title}" at "${company}" (${location})`, 'info');
+
+    // Quick card-level Already Applied check before opening detail tab
+    const cardAppliedBadge = card.querySelector('.already-applied, [id*="already-applied"], [class*="already-applied" i], span[class*="applied" i], button[class*="applied" i]');
+    if (cardAppliedBadge && /^(applied|already applied)$/i.test((cardAppliedBadge.textContent || '').trim())) {
+      log(`ℹ️ Already applied to "${title}" at "${company}".`, 'info');
+      await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'already_applied' } });
+      card.style.border = originalBorder;
+      return 'skipped';
+    }
 
     // =========================================================================
     // RECRUITER CONTACT EXTRACTION (PHONE / GMAIL / CORPORATE EMAIL)
@@ -498,30 +537,31 @@
       if (spamCheck.isSpam) {
         log(`⏭️ Skipped AI/Gig Spam: "${title}" (${spamCheck.reason})`, 'warning');
         if (contactInfo.hasContact && settings.saveContactJobs !== false) {
-          chrome.runtime.sendMessage({
+          await sendRuntimeMessage({
             action: 'SAVE_JOB',
             job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason: `📞 Direct Contact (${contactInfo.summary}) [AI Tagged]`, contactInfo }
           });
         } else {
-          chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'ai_spam' } });
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'ai_spam' } });
         }
         card.style.border = originalBorder;
         return 'skipped';
       }
     }
 
-    // 2. Title Relevance Filter
+    // 2. Title Relevance Filter (matches active role query first, falling back to full targetJobQuery)
     if (settings.matchTitleRelevance !== false && window.NaukriMatcher) {
-      const isRelevant = window.NaukriMatcher.checkTitleRelevance(title, settings.targetJobQuery);
+      const queryToCheck = activeQuery || settings.targetJobQuery;
+      const isRelevant = window.NaukriMatcher.checkTitleRelevance(title, queryToCheck);
       if (!isRelevant) {
-        log(`⏭️ Skipped (Title Irrelevant): "${title}" for target "${settings.targetJobQuery}"`, 'warning');
+        log(`⏭️ Skipped (Title Irrelevant): "${title}" for target "${queryToCheck}"`, 'warning');
         if (contactInfo.hasContact && settings.saveContactJobs !== false) {
-          chrome.runtime.sendMessage({
+          await sendRuntimeMessage({
             action: 'SAVE_JOB',
             job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason: `📞 Direct Contact (${contactInfo.summary}) [Irrelevant Title]`, contactInfo }
           });
         } else {
-          chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'title_relevance' } });
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'title_relevance' } });
         }
         card.style.border = originalBorder;
         return 'skipped';
@@ -532,7 +572,7 @@
     if (settings.blockedCompanies && window.NaukriMatcher) {
       if (window.NaukriMatcher.isCompanyBlocked(company, settings.blockedCompanies)) {
         log(`⏭️ Skipped (Blocked Company): "${company}"`, 'warning');
-        chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'company' } });
+        await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'company' } });
         card.style.border = originalBorder;
         return 'skipped';
       }
@@ -544,12 +584,12 @@
       if (!isLocMatch) {
         log(`⏭️ Skipped (Outside Target City): "${location}" vs "${settings.targetLocation}"`, 'warning');
         if (contactInfo.hasContact && settings.saveContactJobs !== false) {
-          chrome.runtime.sendMessage({
+          await sendRuntimeMessage({
             action: 'SAVE_JOB',
             job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason: `📞 Direct Contact (${contactInfo.summary}) [Outside City]`, contactInfo }
           });
         } else {
-          chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'location' } });
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'location' } });
         }
         card.style.border = originalBorder;
         return 'skipped';
@@ -560,7 +600,7 @@
     if (settings.blacklistKeywords && window.NaukriMatcher) {
       if (window.NaukriMatcher.isBlacklisted(fullSnippet, settings.blacklistKeywords)) {
         log(`⏭️ Skipped (Blacklisted Keyword in job text): "${title}"`, 'warning');
-        chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'blacklist' } });
+        await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'blacklist' } });
         card.style.border = originalBorder;
         return 'skipped';
       }
@@ -573,21 +613,32 @@
         if (parsedExp > Number(settings.userYearsExp)) {
           log(`⏭️ Skipped (Requires ${parsedExp}+ years exp): "${title}"`, 'warning');
           if (contactInfo.hasContact && settings.saveContactJobs !== false) {
-            chrome.runtime.sendMessage({
+            await sendRuntimeMessage({
               action: 'SAVE_JOB',
               job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason: `📞 Direct Contact (${contactInfo.summary}) [Higher Exp: ${parsedExp}Y]`, contactInfo }
             });
           } else {
-            chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'experience' } });
+            await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'experience' } });
           }
           card.style.border = originalBorder;
           return 'skipped';
         }
       } else if (parsedExp === null && settings.unlistedExpAction === 'skip') {
         log(`⏭️ Skipped (Unlisted experience requirement): "${title}"`, 'warning');
-        chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'experience' } });
+        await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'experience' } });
         card.style.border = originalBorder;
         return 'skipped';
+      } else if (parsedExp === null && settings.unlistedExpAction === 'save') {
+        log(`📋 Saved (Unlisted experience requirement): "${title}"`, 'info');
+        const reason = contactInfo.hasContact
+          ? `Unlisted Experience + 📞 Direct Contact: ${contactInfo.summary}`
+          : 'Unlisted Experience (Manual Review)';
+        await sendRuntimeMessage({
+          action: 'SAVE_JOB',
+          job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason, contactInfo }
+        });
+        card.style.border = originalBorder;
+        return 'saved';
       }
     }
 
@@ -597,12 +648,12 @@
       if (salParsed && salParsed.maxMonthly && salParsed.maxMonthly < Number(settings.minMonthlySalary)) {
         log(`⏭️ Skipped (Salary below ₹${settings.minMonthlySalary}/mo): "${salaryText}"`, 'warning');
         if (contactInfo.hasContact && settings.saveContactJobs !== false) {
-          chrome.runtime.sendMessage({
+          await sendRuntimeMessage({
             action: 'SAVE_JOB',
             job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason: `📞 Direct Contact (${contactInfo.summary}) [Below Salary Floor]`, contactInfo }
           });
         } else {
-          chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'salary' } });
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'salary' } });
         }
         card.style.border = originalBorder;
         return 'skipped';
@@ -611,17 +662,17 @@
 
     // 8. Job Freshness / Posting Age Filter (Guards against stale sponsored/promoted listings)
     if (settings.jobFreshness && settings.jobFreshness !== 'all' && window.NaukriMatcher?.parseJobAgeDays) {
-      const postAgeDays = window.NaukriMatcher.parseJobAgeDays(fullSnippet);
+      const postAgeDays = window.NaukriMatcher.parseJobAgeDays(postDayText || fullSnippet);
       const maxAgeDays = Number(settings.jobFreshness);
       if (postAgeDays !== null && !isNaN(maxAgeDays) && postAgeDays > maxAgeDays) {
         log(`⏭️ Skipped (Stale Post: ~${postAgeDays}d old > max ${maxAgeDays}d): "${title}"`, 'warning');
         if (contactInfo.hasContact && settings.saveContactJobs !== false) {
-          chrome.runtime.sendMessage({
+          await sendRuntimeMessage({
             action: 'SAVE_JOB',
             job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason: `📞 Direct Contact (${contactInfo.summary}) [Stale Post: ${postAgeDays}D]`, contactInfo }
           });
         } else {
-          chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'freshness' } });
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'freshness' } });
         }
         card.style.border = originalBorder;
         return 'skipped';
@@ -639,7 +690,7 @@
         ? `External Site + 📞 Direct Contact: ${contactInfo.summary}`
         : 'External Company Site';
 
-      chrome.runtime.sendMessage({
+      await sendRuntimeMessage({
         action: 'SAVE_JOB',
         job: { id: jobId, title, company, location, salary: salaryText, url: applyInfo.url || jobUrl, reason: reasonText, contactInfo }
       });
@@ -658,7 +709,7 @@
 
         if (wizardResult.success) {
           log(`🎉 Successfully applied to "${title}" at "${company}"!`, 'success');
-          chrome.runtime.sendMessage({
+          await sendRuntimeMessage({
             action: 'JOB_APPLIED',
             job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, contactInfo }
           });
@@ -677,7 +728,7 @@
             ? `⚠️ Incomplete: ${failReason} + 📞 Direct Contact: ${contactInfo.summary}`
             : `⚠️ Incomplete: ${failReason}`;
 
-          chrome.runtime.sendMessage({
+          await sendRuntimeMessage({
             action: 'SAVE_JOB',
             job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason: saveReason, contactInfo }
           });
@@ -688,15 +739,11 @@
         // Card tuple requires opening the full job details page to click the blue Apply button
         log(`⚡ Card requires full details page apply -> Opening detail tab to click Apply...`, 'info');
 
-        const detailResult = await new Promise((resolve) => {
-          chrome.runtime.sendMessage({
-            action: 'APPLY_JOB_IN_TAB',
-            job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, contactInfo },
-            settings
-          }, (response) => {
-            resolve(response || { status: 'saved', reason: 'no_response' });
-          });
-        });
+        const detailResult = await sendRuntimeMessage({
+          action: 'APPLY_JOB_IN_TAB',
+          job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, contactInfo },
+          settings
+        }) || { status: 'saved', reason: 'no_response' };
 
         if (detailResult.status === 'applied') {
           log(`🎉 Successfully applied to "${title}" at "${company}" via detail page!`, 'success');
@@ -722,27 +769,42 @@
   // IN-PAGE FILTER SYNCHRONIZATION (DOM-LEVEL RESILIENCE)
   // ===========================================================================
   async function syncPageFilters(settings) {
-    if (!settings) return;
+    if (!settings) return false;
 
     // 1. Freshness Filter Sync (e.g., '1', '3', '7', '15', '30')
     if (settings.jobFreshness && settings.jobFreshness !== 'all') {
       try {
-        const freshnessBtn = document.getElementById('filter-freshness');
+        // Wait briefly for #filter-freshness to mount past "Loading filters" skeleton
+        let freshnessBtn = document.getElementById('filter-freshness');
+        const waitStart = Date.now();
+        while (!freshnessBtn && Date.now() - waitStart < 4000) {
+          if (isHalted) return false;
+          await sleep(250);
+          freshnessBtn = document.getElementById('filter-freshness');
+        }
+
         if (freshnessBtn) {
-          const btnText = (freshnessBtn.textContent || '').trim().toLowerCase();
+          const btnText = (freshnessBtn.textContent || freshnessBtn.getAttribute('title') || '').trim().toLowerCase();
           const targetDays = String(settings.jobFreshness).trim();
           const expectedLabel = targetDays === '1' ? '1 day' : `${targetDays} days`;
 
           if (!btnText.includes(expectedLabel)) {
             log(`🔄 Synchronizing Freshness filter in UI to Last ${targetDays} day(s)...`, 'info');
             freshnessBtn.click();
-            await sleep(250);
 
-            const opt = document.querySelector(`a[data-id="filter-freshness-${targetDays}"]`);
+            // Wait for lazy-mounted #filter-freshness-menu option
+            let opt = null;
+            const optStart = Date.now();
+            while (!opt && Date.now() - optStart < 1500) {
+              await sleep(150);
+              opt = document.querySelector(`a[data-id="filter-freshness-${targetDays}"]`);
+            }
+
             if (opt) {
               opt.click();
-              await sleep(2500); // Allow React to re-fetch and render filtered listings
+              await sleep(2200); // Allow React to re-fetch and render filtered listings
               log(`✅ Freshness filter applied in UI: Last ${targetDays} day(s).`, 'success');
+              return true;
             } else {
               freshnessBtn.click(); // Close dropdown if option not matched
             }
@@ -752,6 +814,7 @@
         console.warn('[Applier] Freshness sync error:', err);
       }
     }
+    return false;
   }
 
   // ===========================================================================
@@ -766,20 +829,16 @@
 
     const data = await chrome.storage.local.get(['autoApplySession', 'userProfile']);
     const session = data.autoApplySession;
-    const profile = data.userProfile;
+    const profile = data.userProfile || {};
 
-    if (!session || !session.isRunning) {
+    if (!session || !session.isRunning || session.isPaused) {
       isRunning = false;
       return;
     }
 
     const settings = session.settings || {};
     const maxJobs = settings.maxJobsPerSession || 25;
-
-    // Proactively synchronize in-page UI filters with session settings
-    await syncPageFilters(settings);
-
-    log(`🚀 Naukri Auto-Apply Crawler active on page! Target: up to ${maxJobs} jobs.`, 'info');
+    const activeQuery = (session.queryQueue && session.queryQueue[session.currentQueryIndex]) || settings.targetJobQuery;
 
     // Wait up to 8s for React SPA to mount job cards in the DOM
     async function waitForJobCards(maxWaitMs = 8000) {
@@ -812,7 +871,15 @@
       return [];
     }
 
-    const cards = await waitForJobCards(8000);
+    let cards = await waitForJobCards(8000);
+
+    // Synchronize in-page UI filters AFTER SPA hydration, then re-read cards if filter changed
+    const filterChanged = await syncPageFilters(settings);
+    if (filterChanged) {
+      cards = await waitForJobCards(8000);
+    }
+
+    log(`🚀 Naukri Auto-Apply Crawler active on page! Target: up to ${maxJobs} jobs.`, 'info');
     log(`Found ${cards.length} job cards on current search page.`, 'info');
 
     if (cards.length === 0) {
@@ -832,9 +899,9 @@
       const curData = await chrome.storage.local.get(['autoApplySession']);
       const totalApplied = curData.autoApplySession?.stats?.applied || 0;
       if (totalApplied >= maxJobs) {
-        log(`🎯 Target reached: Applied to ${totalApplied} jobs! Stopping session.`, 'success');
+        log(`🎯 Target reached: Applied to ${totalApplied} jobs! Completing session.`, 'success');
         playAudioChime();
-        chrome.runtime.sendMessage({ action: 'STOP_AUTO_APPLY' }).catch(() => {});
+        chrome.runtime.sendMessage({ action: 'SESSION_COMPLETED' }).catch(() => {});
         updateFloatingPill(`Done! Applied to ${totalApplied} jobs.`, true);
         isRunning = false;
         return;
@@ -842,7 +909,7 @@
 
       const card = cards[i];
       try {
-        const result = await processJobTuple(card, profile, settings);
+        const result = await processJobTuple(card, profile, settings, activeQuery);
         if (result !== 'already_processed') {
           pageScannedCount++;
           await humanDelay(settings.stepDelayMs || 1200);
@@ -875,9 +942,10 @@
       const aria = (el.getAttribute('aria-label') || '').toLowerCase().trim();
       const title = (el.getAttribute('title') || '').toLowerCase().trim();
       const href = el.getAttribute('href') || el.href || '';
+      const cls = typeof el.className === 'string' ? el.className.toLowerCase() : '';
 
       // Strictly reject Previous buttons
-      if (txt.includes('previous') || aria.includes('previous') || title.includes('previous') || el.className.includes('previous')) {
+      if (txt.includes('previous') || aria.includes('previous') || title.includes('previous') || cls.includes('previous')) {
         return false;
       }
 
@@ -903,27 +971,56 @@
       const targetPage = curPage + 1;
       const numLinks = Array.from(document.querySelectorAll('.pagination a, [class*="pagination"] a, [class*="pages"] a'));
       nextBtn = numLinks.find(el => {
+        if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true' || el.classList.contains('disabled')) return false;
         const t = (el.textContent || '').trim();
         const h = el.getAttribute('href') || '';
+        if (h.includes('undefined')) return false;
         return t === String(targetPage) || h.endsWith(`-${targetPage}`) || h.includes(`page=${targetPage}`);
       });
     }
 
     if (nextBtn) {
       log('Navigating to Next Page...', 'info');
-      const href = nextBtn.getAttribute('href') || nextBtn.href;
-      if (href && !href.startsWith('javascript:') && !href.startsWith('#')) {
-        let fullNextUrl = href;
+      const urlBefore = window.location.href;
+      const firstCardIdBefore = extractJobId(cards[0]);
+      const currentSearch = window.location.search || '';
+      const rawHref = nextBtn.getAttribute('href') || nextBtn.href || '';
+
+      // Trigger SPA click first so Naukri keeps active filter state & query params
+      window.NaukriFormFiller?.triggerHumanClick(nextBtn);
+
+      // Poll up to 5 seconds for SPA URL or first card DOM transition
+      let transitioned = false;
+      const navStart = Date.now();
+      while (Date.now() - navStart < 5000) {
+        await sleep(400);
+        const curCards = document.querySelectorAll('.srp-jobtuple-wrapper, article.jobTuple, div.cust-job-tuple, div[data-job-id]');
+        const firstCardNow = curCards.length > 0 ? extractJobId(curCards[0]) : null;
+        if (window.location.href !== urlBefore || (firstCardNow && firstCardNow !== firstCardIdBefore)) {
+          transitioned = true;
+          break;
+        }
+      }
+
+      if (transitioned) {
+        await sleep(1200);
+        isRunning = false;
+        runCrawlSession();
+      } else if (rawHref && !rawHref.startsWith('javascript:') && !rawHref.startsWith('#')) {
+        // Fallback URL navigation: preserve ?jobAge=...&experience=... query params
+        let fullNextUrl = rawHref;
         if (!fullNextUrl.startsWith('http')) {
           fullNextUrl = `https://www.naukri.com${fullNextUrl.startsWith('/') ? '' : '/'}${fullNextUrl}`;
         }
+        if (currentSearch && !fullNextUrl.includes('?')) {
+          fullNextUrl += currentSearch;
+        }
         window.location.href = fullNextUrl;
       } else {
-        window.NaukriFormFiller?.triggerHumanClick(nextBtn);
-        // Wait for page transition / reload
-        await sleep(3500);
+        log('Next page transition did not update listings. Concluding query.', 'info');
+        chrome.runtime.sendMessage({ action: 'QUERY_RESULTS_FINISHED' }).catch(() => {});
+        updateFloatingPill('Queue query completed.', true);
         isRunning = false;
-        runCrawlSession();
       }
     } else {
       log('No more pages for current search query. Notifying queue worker...', 'info');
@@ -958,9 +1055,13 @@
       isHalted = false;
       window._naukriManualResume = true;
       hideCaptchaPillNotice();
-      if (!isRunning && !window.location.pathname.includes('/job-listings') && !window.location.pathname.includes('/job-desc')) {
-        log('▶️ Resuming Auto-Apply crawler...', 'info');
-        runCrawlSession();
+      if (!isRunning && !window.location.pathname.includes('/job-listings') && !window.location.pathname.includes('/job-desc') && !window.location.pathname.includes('/myapply/saveApply')) {
+        sendRuntimeMessage({ action: 'GET_TAB_CONTEXT' }).then((ctx) => {
+          if (ctx?.isCrawlTab) {
+            log('▶️ Resuming Auto-Apply crawler...', 'info');
+            runCrawlSession();
+          }
+        });
       }
       sendResponse({ status: 'resumed' });
       return true;
@@ -973,13 +1074,14 @@
     }
 
     if (request.action === 'EXECUTE_DETAIL_APPLY') {
-      handleAutoApplyOnDetailPage();
+      initializeDetailPageHandler(true);
       sendResponse({ status: 'started' });
       return true;
     }
   });
 
   // Autonomous Detail Page Apply Runner (clicks blue #apply-button, fills drawer, submits, notifies background)
+  let detailFlowStarted = false;
   let detailApplyTriggered = false;
 
   async function handleAutoApplyOnDetailPage(isManual = false) {
@@ -1042,17 +1144,22 @@
       }
     }
 
-    // 1. Poll for the Apply button on the details page (up to 8 seconds)
-    async function waitForDetailApplyButton(maxWaitMs = 8000) {
+    // 1. Poll for the Apply button OR #already-applied badge on the details page (up to 8 seconds)
+    async function waitForDetailApplyState(maxWaitMs = 8000) {
       const start = Date.now();
       while (Date.now() - start < maxWaitMs) {
-        if (isHalted) return null;
+        if (isHalted) return { state: 'halted' };
+
+        const alreadyEl = document.getElementById('already-applied') ||
+                          document.querySelector('.already-applied, [id*="already-applied"]');
+        if (alreadyEl) {
+          return { state: 'already_applied', element: alreadyEl };
+        }
 
         const candidates = Array.from(document.querySelectorAll(
           '#apply-button, button.apply-button, button[class*="apply-button"], [id*="apply-button"], a.apply-button, a[class*="apply-button"], .styles_jhc__apply-button-container__5Bqnb button, [class*="apply-button-container"] button, #job_header button, button, a[role="button"]'
         ));
 
-        // 1. Try to find a visible button first
         let btn = candidates.find(el => {
           if (el.id === 'naukri-btn-instant-apply' || el.closest('#naukri-auto-applier-pill') || el.closest('#naukri-standalone-auto-apply-btn')) return false;
           if (el.offsetWidth === 0 && el.offsetHeight === 0) return false;
@@ -1060,31 +1167,44 @@
           return el.id === 'apply-button' ||
                  el.classList.contains('apply-button') ||
                  txt === 'apply' || txt === 'apply now' || txt === 'quick apply' || txt === 'apply on naukri' ||
+                 txt === 'applied' || txt === 'already applied' ||
                  txt.includes('company site') || txt.includes('employer website');
         });
-        if (btn) return btn;
+        if (btn) return { state: 'button', element: btn };
 
-        // 2. Fallback: If #apply-button exists but offsetWidth is 0 (e.g. inside sticky header)
         const anyApply = document.getElementById('apply-button') || document.querySelector('button.apply-button, button[class*="apply-button"]');
         if (anyApply) {
           try { anyApply.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
-          return anyApply;
+          return { state: 'button', element: anyApply };
         }
 
         await sleep(250);
       }
-      return null;
+      return { state: 'missing' };
     }
 
-    const applyBtn = await waitForDetailApplyButton(8000);
+    const applyState = await waitForDetailApplyState(8000);
+    if (applyState.state === 'halted') return finishDetail('skipped', 'halted');
+
+    if (applyState.state === 'already_applied') {
+      log(`ℹ️ Already applied to "${title}" at "${company}".`, 'info');
+      setBtnUi('ℹ️ Already Applied!', '#3b82f6', false);
+      await sendRuntimeMessage({
+        action: 'UPDATE_STATS',
+        delta: { skipped: 1, reason: 'already_applied' }
+      });
+      return finishDetail('skipped', 'already_applied');
+    }
+
+    const applyBtn = applyState.element;
 
     if (!applyBtn) {
       // Check if already applied text exists on page
       const bodyText = (document.body?.innerText || '').toLowerCase();
-      if (bodyText.includes('already applied') || bodyText.includes('you have already applied') || bodyText.includes('applied on')) {
+      if (bodyText.includes('already applied') || bodyText.includes('you have already applied')) {
         log(`ℹ️ Already applied to "${title}" at "${company}".`, 'info');
         setBtnUi('ℹ️ Already Applied!', '#3b82f6', false);
-        await chrome.runtime.sendMessage({
+        await sendRuntimeMessage({
           action: 'UPDATE_STATS',
           delta: { skipped: 1, reason: 'already_applied' }
         });
@@ -1099,7 +1219,7 @@
         log('⚠️ Naukri login required to apply.', 'warning');
         setBtnUi('⚠️ Please Login to Naukri to Apply', '#f59e0b', false);
         updateFloatingPill('⚠️ Please Login to Naukri to Apply', { isDone: true, status: 'warning', showStop: false });
-        await chrome.runtime.sendMessage({
+        await sendRuntimeMessage({
           action: 'SAVE_JOB',
           job: { title, company, url: jobUrl, reason: 'Naukri Login Required', contactInfo }
         });
@@ -1108,7 +1228,7 @@
 
       log(`⚠️ Apply button not found on "${title}". Saving to Saved Jobs.`, 'warning');
       setBtnUi('⚠️ Apply Button Not Found', '#ef4444', false);
-      await chrome.runtime.sendMessage({
+      await sendRuntimeMessage({
         action: 'SAVE_JOB',
         job: { title, company, url: jobUrl, reason: 'Apply Button Not Found on Details', contactInfo }
       });
@@ -1118,10 +1238,10 @@
     const btnText = (applyBtn.textContent || applyBtn.value || '').toLowerCase().trim();
 
     // 2. Check if already applied button
-    if (btnText.includes('already applied') || (applyBtn.disabled && btnText.includes('applied'))) {
+    if (btnText === 'applied' || btnText.includes('already applied') || (applyBtn.disabled && btnText.includes('applied'))) {
       log(`ℹ️ Already applied to "${title}" at "${company}".`, 'info');
       setBtnUi('ℹ️ Already Applied!', '#3b82f6', false);
-      await chrome.runtime.sendMessage({
+      await sendRuntimeMessage({
         action: 'UPDATE_STATS',
         delta: { skipped: 1, reason: 'already_applied' }
       });
@@ -1136,7 +1256,7 @@
       const reasonText = contactInfo.hasContact
         ? `External Site + 📞 Direct Contact: ${contactInfo.summary}`
         : 'External Company Site';
-      await chrome.runtime.sendMessage({
+      await sendRuntimeMessage({
         action: 'SAVE_JOB',
         job: { title, company, url: companyUrl, reason: reasonText, contactInfo }
       });
@@ -1155,7 +1275,7 @@
       log('⚠️ Naukri login session expired or required.', 'warning');
       setBtnUi('⚠️ Please Login to Naukri to Apply', '#f59e0b', false);
       updateFloatingPill('⚠️ Please Login to Naukri to Apply', { isDone: true, status: 'warning', showStop: false });
-      await chrome.runtime.sendMessage({
+      await sendRuntimeMessage({
         action: 'SAVE_JOB',
         job: { title, company, url: jobUrl, reason: 'Naukri Login Required', contactInfo }
       });
@@ -1168,7 +1288,7 @@
       playAudioChime();
       setBtnUi('🎉 Applied Successfully!', '#059669', false);
       updateFloatingPill('🎉 Applied Successfully!', { isDone: true, status: 'success', showStop: false });
-      await chrome.runtime.sendMessage({
+      await sendRuntimeMessage({
         action: 'JOB_APPLIED',
         job: { title, company, url: jobUrl, contactInfo }
       });
@@ -1185,7 +1305,7 @@
       playAudioChime();
       setBtnUi('🎉 Applied Successfully!', '#059669', false);
       updateFloatingPill('🎉 Applied Successfully!', { isDone: true, status: 'success', showStop: false });
-      await chrome.runtime.sendMessage({
+      await sendRuntimeMessage({
         action: 'JOB_APPLIED',
         job: { title, company, url: jobUrl, contactInfo }
       });
@@ -1205,18 +1325,13 @@
         ? `Incomplete: ${failReason} + 📞 Direct Contact: ${contactInfo.summary}`
         : `Incomplete: ${failReason}`;
 
-      await chrome.runtime.sendMessage({
+      await sendRuntimeMessage({
         action: 'SAVE_JOB',
         job: { title, company, url: jobUrl, reason: saveReason, contactInfo }
       });
       const shouldPause = Boolean(settings.pauseOnUnansweredQuestions);
       return finishDetail('saved', failReason, shouldPause /* keepTabOpen */);
     }
-  }
-
-  function escapeHtml(str) {
-    if (!str) return '';
-    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
   // Standalone Job Details Page: Floating UI Widget (Unified with bottom-left status pill)
@@ -1261,8 +1376,11 @@
     }
   }
 
-  // Standalone Job Details Page: Evaluate Filters & Autonomously Apply
-  async function initializeDetailPageHandler() {
+  // Standalone Job Details Page: Evaluate Filters & Autonomously Apply (Single idempotent entry point)
+  async function initializeDetailPageHandler(fromBackgroundSignal = false) {
+    if (detailFlowStarted) return;
+    detailFlowStarted = true;
+
     let attempts = 0;
     while (attempts < 15) {
       if (document.querySelector('h1') || document.querySelector('.styles_job-header-container___0wLZ, [class*="jd-header"]')) {
@@ -1277,10 +1395,17 @@
     const settings = data.autoApplySession?.settings || profile.autoApplierSettings || {};
     const appliedJobs = data.appliedJobs || [];
 
-    const isSessionRunning = Boolean(data.autoApplySession && data.autoApplySession.isRunning);
     const hasAutoApplyHash = window.location.hash.includes('autoApply=true');
+    const isManagedChildTab = hasAutoApplyHash || Boolean(fromBackgroundSignal);
 
-    // Extract Job Info
+    // If this tab was opened by the background search crawler, skip standalone filter re-check & go straight to apply
+    if (isManagedChildTab) {
+      renderDetailFloatingWidget({ state: 'auto_applying' });
+      await handleAutoApplyOnDetailPage(false);
+      return;
+    }
+
+    // Extract Job Info for standalone manually-opened detail page
     const title = (document.querySelector('h1')?.textContent || document.title || 'Job').trim();
     const compEl = document.querySelector(
       '[class*="jd-header-comp-name"] a, [class*="hiring-for"], a.comp-name, .comp-name, [class*="company-name"], [class*="companyName"]'
@@ -1305,7 +1430,7 @@
     const salEl = document.querySelector('.styles_jhc__salary__jdfEC, [class*="salary-container"], [class*="salary"]');
     let salaryText = (salEl?.textContent || '').trim();
     if (!salaryText) {
-      const salMatch = headerText.match(/(\d+.*(?:Lacs|LPA|PA|Per Annum))/i);
+      const salMatch = headerText.match(/(\d+.*(?:Lacs|LPA|PA|P\.A\.|Per Annum))/i);
       if (salMatch) salaryText = salMatch[1];
     }
 
@@ -1317,7 +1442,7 @@
     }
 
     const postedEl = document.querySelector('.styles_jhc__jd-stats__KrId0, .styles_jhc__stat__vY6jL, [class*="stat"], [class*="posted"]');
-    const postedText = (postedEl?.textContent || headerText).trim();
+    const postedText = (postedEl?.innerText || postedEl?.textContent || headerText).trim();
 
     const descEl = document.querySelector('.styles_JDC__dang-inner-html__h0K4t, [class*="job-desc"], section[class*="description"], [class*="jd-description"]');
     const jobDesc = (descEl?.textContent || document.body?.innerText || '').trim();
@@ -1327,27 +1452,15 @@
     // Recruiter Contact
     const contactInfo = window.NaukriMatcher?.extractRecruiterContact(fullSnippet) || { hasContact: false };
 
-    // Helper to send detail finished message when loaded via background child tab
-    function notifyChildTabFinished(status, reason, keepTabOpen = false, extraJob = {}) {
-      if (hasAutoApplyHash) {
-        chrome.runtime.sendMessage({
-          action: 'DETAIL_APPLY_FINISHED',
-          status,
-          reason,
-          keepTabOpen: Boolean(keepTabOpen),
-          job: { title, company, url: jobUrl, contactInfo, ...extraJob }
-        }).catch(() => {});
-      }
-    }
-
-    // Check if already applied
-    const isAlreadyApplied = appliedJobs.some(j => (j.url && j.url === jobUrl) || (j.title === title && j.company === company)) ||
+    // Check if already applied (including live #already-applied badge)
+    const alreadyBadge = document.getElementById('already-applied') || document.querySelector('.already-applied, [id*="already-applied"]');
+    const isAlreadyApplied = Boolean(alreadyBadge) ||
+      appliedJobs.some(j => (j.url && j.url === jobUrl) || (j.title === title && j.company === company)) ||
       (document.body?.innerText || '').toLowerCase().includes('already applied') ||
       (document.body?.innerText || '').toLowerCase().includes('you have already applied');
 
     if (isAlreadyApplied) {
       renderDetailFloatingWidget({ state: 'already_applied' });
-      notifyChildTabFinished('skipped', 'already_applied', false);
       return;
     }
 
@@ -1359,64 +1472,55 @@
     if (isCompanySite) {
       renderDetailFloatingWidget({ state: 'company_site' });
       const companyUrl = applyBtnCandidate?.href || (applyBtnCandidate?.closest('a') ? applyBtnCandidate.closest('a').href : jobUrl);
-      chrome.runtime.sendMessage({
+      await sendRuntimeMessage({
         action: 'SAVE_JOB',
         job: { title, company, url: companyUrl, reason: 'External Company Site', contactInfo }
-      }).catch(() => {});
-      notifyChildTabFinished('company_site', 'external_site', false, { url: companyUrl });
+      });
       return;
     }
 
-    // Evaluate Filter Rules via NaukriMatcher
+    // Evaluate Filter Rules via NaukriMatcher (ALWAYS checked for manually-opened standalone tabs)
     let mismatchReason = null;
 
-    if (!isSessionRunning && !hasAutoApplyHash && window.NaukriMatcher) {
-      // 1. Spam
+    if (window.NaukriMatcher) {
       if (settings.blockAiSpam !== false) {
         const spam = window.NaukriMatcher.isAiGigSpam(title, company, jobDesc);
         if (spam.isSpam) mismatchReason = `AI/Gig Spam: ${spam.reason}`;
       }
-      // 2. Blocked company
       if (!mismatchReason && settings.blockedCompanies) {
         if (window.NaukriMatcher.isCompanyBlocked(company, settings.blockedCompanies)) {
           mismatchReason = `Blocked Company: ${company}`;
         }
       }
-      // 3. Title relevance
       if (!mismatchReason && settings.matchTitleRelevance !== false) {
         if (!window.NaukriMatcher.checkTitleRelevance(title, settings.targetJobQuery)) {
           mismatchReason = `Title Irrelevant: "${title}"`;
         }
       }
-      // 4. Strict Location match
       if (!mismatchReason && settings.strictLocation) {
         if (!window.NaukriMatcher.checkLocationMatch(location, settings.targetLocation)) {
           mismatchReason = `Location Mismatch: ${location || 'Unknown'} (Target: ${settings.targetLocation})`;
         }
       }
-      // 5. Blacklist keywords
       if (!mismatchReason && settings.blacklistKeywords) {
         if (window.NaukriMatcher.isBlacklisted(fullSnippet, settings.blacklistKeywords)) {
           mismatchReason = 'Blacklisted Keyword in Job Text';
         }
       }
-      // 6. Experience requirement
       if (!mismatchReason) {
         const parsedExp = window.NaukriMatcher.parseExperienceRequirement(title, jobDesc, expText);
         if (parsedExp !== null && settings.userYearsExp !== undefined && parsedExp > Number(settings.userYearsExp)) {
           mismatchReason = `Requires ${parsedExp}+ Yrs Exp (Profile: ${settings.userYearsExp} Yrs)`;
         }
       }
-      // 7. Salary floor
       if (!mismatchReason && settings.minMonthlySalary) {
         const salParsed = window.NaukriMatcher.parseMonthlySalary(salaryText);
         if (salParsed && salParsed.maxMonthly && salParsed.maxMonthly < Number(settings.minMonthlySalary)) {
           mismatchReason = `Salary below ₹${settings.minMonthlySalary}/mo floor`;
         }
       }
-      // 8. Freshness
       if (!mismatchReason && settings.jobFreshness && settings.jobFreshness !== 'all' && window.NaukriMatcher.parseJobAgeDays) {
-        const postAgeDays = window.NaukriMatcher.parseJobAgeDays(fullSnippet);
+        const postAgeDays = window.NaukriMatcher.parseJobAgeDays(postedText || fullSnippet);
         const maxAgeDays = Number(settings.jobFreshness);
         if (postAgeDays !== null && !isNaN(maxAgeDays) && postAgeDays > maxAgeDays) {
           mismatchReason = `Stale Post: ~${postAgeDays}d old (> ${maxAgeDays}d)`;
@@ -1424,7 +1528,6 @@
       }
     }
 
-    // DECISION:
     if (mismatchReason) {
       log(`⏭️ Standalone listing does not match filters: ${mismatchReason}`, 'info');
       renderDetailFloatingWidget({
@@ -1435,7 +1538,6 @@
           handleAutoApplyOnDetailPage(true);
         }
       });
-      notifyChildTabFinished('skipped', mismatchReason, false);
       return;
     }
 
@@ -1449,14 +1551,17 @@
 
   // Standalone page check: evaluate filters and autonomously apply on matching listings
   if (window.location.pathname.includes('/job-listings') || window.location.pathname.includes('/job-desc')) {
-    setTimeout(initializeDetailPageHandler, 600);
+    setTimeout(() => initializeDetailPageHandler(false), 600);
   } else if (window.location.pathname.includes('/myapply/saveApply') || window.location.href.includes('/saveApply')) {
     setTimeout(handleSaveApplyPage, 600);
   }
 
   // Dedicated handler for Naukri's saveApply error / confirmation landing page
-  function handleSaveApplyPage() {
+  async function handleSaveApplyPage() {
     const pageText = (document.body?.innerText || '').toLowerCase();
+    const ctx = await sendRuntimeMessage({ action: 'GET_TAB_CONTEXT' });
+    const isPendingChild = Boolean(ctx?.isPendingDetailTab);
+
     const isRejected = pageText.includes('your application was not accepted') ||
                        pageText.includes('application was not accepted') ||
                        pageText.includes('due to incomplete information') ||
@@ -1481,7 +1586,7 @@
         }
       });
 
-      chrome.runtime.sendMessage({
+      await sendRuntimeMessage({
         action: 'SAVE_JOB',
         job: {
           title: document.title || 'Job Listing',
@@ -1489,7 +1594,16 @@
           url: window.location.href,
           reason: '⚠️ Incomplete: Naukri rejected application (Mandatory questions / profile details required)'
         }
-      }).catch(() => {});
+      });
+
+      if (isPendingChild) {
+        await sendRuntimeMessage({
+          action: 'DETAIL_APPLY_FINISHED',
+          status: 'saved',
+          reason: 'saveApply_rejected',
+          keepTabOpen: Boolean(ctx?.session?.settings?.pauseOnUnansweredQuestions)
+        });
+      }
     } else if (
       pageText.includes('applied successfully') ||
       pageText.includes('application sent') ||
@@ -1499,17 +1613,31 @@
       log('🎉 Application confirmed on saveApply page!', 'success');
       playAudioChime();
       updateFloatingPill('🎉 Applied Successfully!', { isDone: true, status: 'success', showStop: false });
+
+      if (isPendingChild) {
+        await sendRuntimeMessage({
+          action: 'JOB_APPLIED',
+          job: {
+            title: document.title || 'Job Listing',
+            company: 'Naukri Listing',
+            url: window.location.href
+          }
+        });
+        await sendRuntimeMessage({
+          action: 'DETAIL_APPLY_FINISHED',
+          status: 'applied'
+        });
+      }
     }
   }
 
-  // Auto-start crawler if session is running upon load on search pages
-  chrome.storage.local.get(['autoApplySession'], (data) => {
-    if (data.autoApplySession && data.autoApplySession.isRunning) {
-      if (!window.location.pathname.includes('/job-listings') && !window.location.pathname.includes('/job-desc') && !window.location.pathname.includes('/myapply/saveApply')) {
-        setTimeout(() => {
-          runCrawlSession();
-        }, 1500);
+  // Auto-start crawler ONLY on the designated active crawl tab (never on stray Naukri tabs or while paused)
+  if (!window.location.pathname.includes('/job-listings') && !window.location.pathname.includes('/job-desc') && !window.location.pathname.includes('/myapply/saveApply')) {
+    setTimeout(async () => {
+      const ctx = await sendRuntimeMessage({ action: 'GET_TAB_CONTEXT' });
+      if (ctx?.isCrawlTab) {
+        runCrawlSession();
       }
-    }
-  });
+    }, 1500);
+  }
 })();

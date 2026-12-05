@@ -94,33 +94,75 @@
   // ============================================================================
   // 2. FUZZY SCREENING Q&A MATCHER & NORMALIZERS
   // ============================================================================
+  // Check whether a question explicitly asks about experience in a specific tool/skill
+  // rather than total/overall work experience.
+  function isSkillSpecificExperienceQuestion(cleanLabel) {
+    const m = cleanLabel.match(/\bexperience\b(?:\s+[a-z0-9]+){0,4}?\s+\b(?:in|with|on|using)\s+([a-z0-9]+)/i);
+    if (!m || !m[1]) return false;
+    const genericTargets = new Set([
+      'total', 'overall', 'relevant', 'work', 'industry', 'corporate',
+      'field', 'domain', 'years', 'months', 'this', 'similar', 'the', 'your', 'current'
+    ]);
+    return !genericTargets.has(m[1].toLowerCase());
+  }
+
+  function isGenericExperienceKey(key) {
+    return key === 'total experience' || key === 'years of experience' || key === 'overall experience' || key === 'experience';
+  }
+
   function findScreeningAnswer(labelText, screeningBank) {
     if (!labelText || !Array.isArray(screeningBank)) return null;
 
     const cleanLabel = labelText.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!cleanLabel) return null;
+
+    const skillSpecificExp = isSkillSpecificExperienceQuestion(cleanLabel);
+    let bestMatch = null;
 
     for (const item of screeningBank) {
-      if (!item.keywords || !item.answer) continue;
+      if (!item.keywords || item.answer === undefined || item.answer === null || item.answer === '') continue;
       const rawKeys = item.keywords.toLowerCase().split(/[,/|]/).map(k => k.trim());
 
       for (const rawKey of rawKeys) {
         const key = rawKey.replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
         if (!key) continue;
 
-        // Strategy 1: Direct Phrase Containment
-        if (cleanLabel.includes(key) || key.includes(cleanLabel)) {
-          return { answer: item.answer, confidence: 0.95, matchedKey: key };
+        // Do not let generic "years of experience" override skill-specific questions like "experience in Snowflake"
+        if (skillSpecificExp && isGenericExperienceKey(key)) {
+          continue;
+        }
+
+        let score = 0;
+
+        // Strategy 1: Exact or bounded phrase containment
+        if (cleanLabel === key) {
+          score = 1.0;
+        } else if (key.length <= 4) {
+          const boundaryRegex = new RegExp(`\\b${escapeRegex(key)}\\b`, 'i');
+          if (boundaryRegex.test(cleanLabel)) {
+            score = 0.95 + Math.min(0.04, key.length * 0.005);
+          }
+        } else if (cleanLabel.includes(key)) {
+          score = 0.95 + Math.min(0.04, key.length * 0.001);
+        } else if (cleanLabel.length >= 4 && key.includes(cleanLabel)) {
+          score = 0.92;
         }
 
         // Strategy 2: Multi-Token Overlap
-        const keyTokens = key.split(' ').filter(t => t.length > 2 && !STOPWORDS.has(t));
-        if (keyTokens.length > 0 && keyTokens.every(tok => cleanLabel.includes(tok))) {
-          return { answer: item.answer, confidence: 0.90, matchedKey: key };
+        if (score === 0) {
+          const keyTokens = key.split(' ').filter(t => t.length > 2 && !STOPWORDS.has(t));
+          if (keyTokens.length > 0 && keyTokens.every(tok => new RegExp(`\\b${escapeRegex(tok)}\\b`, 'i').test(cleanLabel))) {
+            score = 0.90 + Math.min(0.03, keyTokens.length * 0.005);
+          }
+        }
+
+        if (score > 0 && (!bestMatch || score > bestMatch.confidence)) {
+          bestMatch = { answer: item.answer, confidence: score, matchedKey: key };
         }
       }
     }
 
-    return null;
+    return bestMatch;
   }
 
   function normalizeDegreeCategory(str) {
@@ -187,26 +229,42 @@
     return { isSpam: false };
   }
 
-  // Strict Job Title Relevance Filter
-  function checkTitleRelevance(jobTitle, targetQuery) {
-    if (!targetQuery || !jobTitle) return true;
-    const target = targetQuery.toLowerCase().trim();
-    const title = jobTitle.toLowerCase();
+  const SHORT_ROLE_TOKENS = new Set(['qa', 'ui', 'ux', 'hr', 'ai', 'ml', 'bi', 'it', 'ca', 'cs']);
+
+  function checkSingleRoleTitleRelevance(title, singleRole) {
+    const target = singleRole.toLowerCase().trim();
+    if (!target) return true;
 
     // Role family: Analyst / Analytics / BI / MIS
-    if (target.includes('analyst') || target.includes('analytics') || target.includes('mis')) {
-      return /\b(analyst|analytics|analysis|bi\b|business intelligence|reporting|insights|mis\b|data)/i.test(title);
+    if (/\b(analyst|analytics|mis|bi|business intelligence)\b/i.test(target)) {
+      return /\b(analyst|analytics|analysis|bi|business intelligence|reporting|insights|mis|data scien\w*)\b/i.test(title);
     }
 
     // Role family: Software / Developer / Engineer
-    if (target.includes('developer') || target.includes('engineer') || target.includes('software')) {
-      return /\b(developer|engineer|software|programmer|sde|frontend|backend|fullstack|full\s*stack|web)\b/i.test(title);
+    if (/\b(developer|engineer|software|programmer|sde|frontend|backend|fullstack|full\s*stack)\b/i.test(target)) {
+      return /\b(developer|engineer|software|programmer|sde|frontend|backend|fullstack|full\s*stack|web|devops|architect)\b/i.test(title);
     }
 
-    // Generic token overlap excluding filler
-    const tokens = target.split(/[\s,]+/).map(t => t.replace(/[^a-z0-9]/g, '')).filter(t => t.length > 2 && !STOPWORDS.has(t));
+    // Generic token overlap keeping valid 2-letter role acronyms (QA, UI, UX, HR, etc.)
+    const tokens = target
+      .split(/[\s/+-]+/)
+      .map(t => t.replace(/[^a-z0-9]/g, ''))
+      .filter(t => (t.length > 2 || SHORT_ROLE_TOKENS.has(t)) && !STOPWORDS.has(t));
     if (tokens.length === 0) return true;
-    return tokens.some(t => title.includes(t));
+    return tokens.some(t => new RegExp(`\\b${escapeRegex(t)}\\b`, 'i').test(title));
+  }
+
+  // Strict Job Title Relevance Filter (supports comma/semicolon multi-role queues)
+  function checkTitleRelevance(jobTitle, targetQuery) {
+    if (!targetQuery || !jobTitle) return true;
+    const title = jobTitle.toLowerCase();
+    const roles = String(targetQuery)
+      .split(/[,;]/)
+      .map(r => r.trim())
+      .filter(Boolean);
+
+    if (roles.length === 0) return true;
+    return roles.some(role => checkSingleRoleTitleRelevance(title, role));
   }
 
   // Negative Keywords Blacklist (Strict Word Boundaries & Dash Normalization)
@@ -288,19 +346,14 @@
   // ============================================================================
   // 4. EXPERIENCE REQUIREMENT PARSER
   // ============================================================================
-  function parseExperienceRequirement(title = '', description = '', badge = '') {
-    const fullText = normalizeText(`${title} \n ${badge} \n ${description}`).toLowerCase();
+  function extractMinExperienceFromText(text, allowFresherWords = true) {
+    if (!text) return null;
+    const clean = normalizeText(text).toLowerCase();
 
-    // 1. Fresher / 0 years indicators
-    if (/\b(fresher|entry level|intern|trainee|0\s*-\s*1\s*(?:years?|yrs?)|0\s*-\s*2\s*(?:years?|yrs?)|no experience required|freshers(?:\s+are)?\s+welcome)\b/i.test(fullText)) {
-      return 0;
-    }
-
-    // 2. Explicit patterns for required experience
     const expPatterns = [
       /(?:experience|exp)\s*(?:required|needed|mandatory)?\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*(?:to|-|\+)?\s*(\d+(?:\.\d+)?)?\s*(?:years?|yrs?)/i,
       /(\d+(?:\.\d+)?)\s*(?:to|-)\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\s+(?:of\s+)?(?:relevant\s+)?experience)?/i,
-      /(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)(?:\s+(?:of\s+)?(?:relevant\s+)?experience)/i,
+      /(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)(?:\s+(?:of\s+)?(?:relevant\s+)?experience)?/i,
       /(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+)?experience/i,
       /minimum\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i,
       /at least\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i,
@@ -309,7 +362,7 @@
     ];
 
     for (const pat of expPatterns) {
-      const match = fullText.match(pat);
+      const match = clean.match(pat);
       if (match && match[1]) {
         const val = parseFloat(match[1]);
         if (!isNaN(val) && val >= 0 && val <= 30) {
@@ -318,7 +371,30 @@
       }
     }
 
-    // 3. Senior role title hints
+    if (allowFresherWords && /\b(fresher|entry level|intern|trainee|no experience required|freshers(?:\s+are)?\s+welcome)\b/i.test(clean)) {
+      return 0;
+    }
+
+    return null;
+  }
+
+  function parseExperienceRequirement(title = '', description = '', badge = '') {
+    // 1. Authoritative Naukri badge (e.g. "1-3 Yrs", "0-5 Yrs") takes highest priority
+    const badgeExp = extractMinExperienceFromText(badge, true);
+    if (badgeExp !== null) return badgeExp;
+
+    // 2. Job title explicit years or fresher hints
+    const titleExp = extractMinExperienceFromText(title, true);
+    if (titleExp !== null) return titleExp;
+
+    // 3. Description explicit experience patterns (prefer explicit numbers over "intern"/"fresher" mention)
+    const descExplicitExp = extractMinExperienceFromText(description, false);
+    if (descExplicitExp !== null) return descExplicitExp;
+
+    const descFresherExp = extractMinExperienceFromText(description, true);
+    if (descFresherExp !== null) return descFresherExp;
+
+    // 4. Senior role title hints
     if (/\b(senior|sr\.|lead|manager|principal|architect|director|head of)\b/i.test(title)) {
       if (!/\b(executive|assistant|junior|jr\.|trainee|associate)\b/i.test(title)) {
         return 4;
@@ -329,54 +405,69 @@
   }
 
   // ============================================================================
-  // 5. SALARY PARSER (INR, LPA & Monthly)
+  // 5. SALARY PARSER (INR, LPA, P.A., Hybrid & Monthly)
   // ============================================================================
   function parseMonthlySalary(salaryStr) {
-    if (!salaryStr) return null;
-    const lower = salaryStr.toLowerCase().replace(/,/g, '');
+    if (!salaryStr || typeof salaryStr !== 'string') return null;
+    const lower = normalizeText(salaryStr).toLowerCase().replace(/,/g, '');
 
-    // 1. LPA / Lacs format (Naukri standard: "3-6 Lacs PA", "4.5 - 7.5 LPA", "50,000 - 3 Lacs PA")
-    if (lower.includes('lac') || lower.includes('lakh') || lower.includes('lpa')) {
-      const nums = lower.match(/\d+(?:\.\d+)?/g);
-      if (nums && nums.length > 0) {
-        const lpaVals = nums.map(n => parseFloat(n)).filter(n => !isNaN(n) && n > 0 && n < 100);
-        if (lpaVals.length > 0) {
-          const monthlyVals = lpaVals.map(lpa => Math.round((lpa * 100000) / 12));
-          return {
-            minMonthly: Math.min(...monthlyVals),
-            maxMonthly: Math.max(...monthlyVals),
-            isLpa: true
-          };
-        }
-      }
+    if (/\b(not disclosed|undisclosed|negotiable|as per industry|best in industry|competitive)\b/i.test(lower)) {
+      return null;
     }
 
-    // 2. Direct INR / ₹ / Monthly numbers
-    if (lower.includes('₹') || lower.includes('inr') || lower.includes('rs') || lower.includes('per month')) {
-      const nums = lower.match(/\d+/g);
-      if (nums && nums.length > 0) {
-        const parsedVals = nums.map(n => parseInt(n, 10)).filter(n => !isNaN(n) && n > 100);
-        if (parsedVals.length > 0) {
-          const toMonthly = (val) => {
-            if (lower.includes('year') || lower.includes('annum') || val > 80000) {
-              return Math.round(val / 12);
-            }
-            if (lower.includes('month') || lower.includes('pm')) {
-              return val;
-            }
-            return val;
-          };
-          const monthlyVals = parsedVals.map(toMonthly);
-          return {
-            minMonthly: Math.min(...monthlyVals),
-            maxMonthly: Math.max(...monthlyVals),
-            isLpa: false
-          };
-        }
-      }
+    if (/\bunpaid\b/i.test(lower)) {
+      return { minMonthly: 0, maxMonthly: 0, isLpa: false };
     }
 
-    return null;
+    const hasLpaUnit = /\b(lac|lacs|lakh|lakhs|lpa)\b/i.test(lower);
+    const hasAnnualMarker = hasLpaUnit || /\b(p\.?\s*a\.?|per\s*annum|annum|per\s*year|yearly|\/\s*yr)\b/i.test(lower);
+    const hasMonthlyMarker = /\b(p\.?\s*m\.?|per\s*month|monthly|\/\s*month|\/\s*mo)\b/i.test(lower);
+    const hasCurrencyMarker = lower.includes('₹') || /\b(inr|rs\.?)\b/i.test(lower) || /\b\d+(?:\.\d+)?\s*k\b/i.test(lower);
+
+    if (!hasLpaUnit && !hasAnnualMarker && !hasMonthlyMarker && !hasCurrencyMarker) {
+      return null;
+    }
+
+    // Parse numbers along with optional unit suffix ("50000 - 3 lacs pa", "70000-90000 p.a.", "30k - 40k pm")
+    const tokenRegex = /(\d+(?:\.\d+)?)\s*(lac|lacs|lakh|lakhs|lpa|k)?/gi;
+    const monthlyVals = [];
+    let match;
+
+    while ((match = tokenRegex.exec(lower)) !== null) {
+      const rawNum = parseFloat(match[1]);
+      if (isNaN(rawNum) || rawNum <= 0) continue;
+
+      const suffix = (match[2] || '').toLowerCase();
+      let annualOrMonthlyVal = rawNum;
+      let valIsAnnual = false;
+
+      if (suffix.startsWith('lac') || suffix.startsWith('lakh') || suffix === 'lpa') {
+        annualOrMonthlyVal = rawNum * 100000;
+        valIsAnnual = true;
+      } else if (suffix === 'k') {
+        annualOrMonthlyVal = rawNum * 1000;
+        valIsAnnual = hasAnnualMarker && !hasMonthlyMarker;
+      } else if (hasLpaUnit && rawNum < 100) {
+        // e.g. "7-9 Lacs PA" where first number doesn't repeat "Lacs"
+        annualOrMonthlyVal = rawNum * 100000;
+        valIsAnnual = true;
+      } else {
+        // Plain rupee number like "50000" or "70000" or "400000"
+        if (annualOrMonthlyVal <= 100) continue; // Skip stray small numbers like "10%"
+        valIsAnnual = (hasAnnualMarker && !hasMonthlyMarker) || (!hasMonthlyMarker && annualOrMonthlyVal > 100000);
+      }
+
+      const monthly = valIsAnnual ? Math.round(annualOrMonthlyVal / 12) : Math.round(annualOrMonthlyVal);
+      if (monthly > 0) monthlyVals.push(monthly);
+    }
+
+    if (monthlyVals.length === 0) return null;
+
+    return {
+      minMonthly: Math.min(...monthlyVals),
+      maxMonthly: Math.max(...monthlyVals),
+      isLpa: hasLpaUnit
+    };
   }
 
   // ============================================================================
@@ -391,12 +482,15 @@
       lower.includes('just now') ||
       lower.includes('today') ||
       lower.includes('few hours') ||
-      lower.includes('hour ago') ||
-      lower.includes('hours ago') ||
-      lower.includes('mins ago') ||
-      lower.includes('minutes ago')
+      lower.includes('moments ago') ||
+      /\b\d*\s*hours?\s*ago\b/.test(lower) ||
+      /\b\d*\s*(?:mins?|minutes?)\s*ago\b/.test(lower)
     ) {
       return 0;
+    }
+
+    if (lower.includes('few days ago')) {
+      return 2;
     }
 
     // 2. Day(s) ago: "1 Day Ago", "3 Days Ago", "30+ Days Ago"
@@ -410,8 +504,15 @@
       if (!isNaN(d)) return d;
     }
 
-    // 3. Month(s) ago
-    const monthMatch = lower.match(/(\d+)\s*months?\s*ago/);
+    // 3. Week(s) ago
+    const weekMatch = lower.match(/(\d+)\s*\+?\s*weeks?\s*ago/);
+    if (weekMatch && weekMatch[1]) {
+      const w = parseInt(weekMatch[1], 10);
+      if (!isNaN(w)) return w * 7;
+    }
+
+    // 4. Month(s) ago
+    const monthMatch = lower.match(/(\d+)\s*\+?\s*months?\s*ago/);
     if (monthMatch && monthMatch[1]) {
       const m = parseInt(monthMatch[1], 10);
       if (!isNaN(m)) return m * 30;
@@ -423,6 +524,7 @@
   // Export to window / module
   const NaukriMatcher = {
     findScreeningAnswer,
+    isSkillSpecificExperienceQuestion,
     normalizeDegreeCategory,
     normalizeNoticePeriod,
     extractRecruiterContact,

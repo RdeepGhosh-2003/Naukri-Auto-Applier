@@ -197,7 +197,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const w = prof.work || {};
     profCurrTitle.value = w.currentRole?.jobTitle || '';
     profCurrCompany.value = w.currentRole?.company || '';
-    profYearsExp.value = w.currentRole?.yearsExperience || 1;
+    profYearsExp.value = (w.currentRole?.yearsExperience !== undefined && w.currentRole?.yearsExperience !== null) ? w.currentRole.yearsExperience : 1;
     profNotice.value = w.targetRole?.noticePeriod || 'Immediate';
     profCurrCtc.value = w.currentRole?.currentSalary || '';
     profExpectedCtc.value = w.targetRole?.expectedSalary || '';
@@ -209,17 +209,27 @@ document.addEventListener('DOMContentLoaded', async () => {
   function updateSessionUI(session) {
     if (!session) return;
     const isRunning = Boolean(session.isRunning);
+    const isPaused = Boolean(session.isPaused);
 
-    if (isRunning) {
+    if (isRunning && isPaused) {
+      sessionBadge.textContent = 'Paused';
+      sessionBadge.className = 'status-badge status-paused';
+      btnStart.disabled = true;
+      btnStop.disabled = false;
+      btnResume.style.display = 'inline-flex';
+      btnResume.disabled = false;
+    } else if (isRunning) {
       sessionBadge.textContent = 'Running';
       sessionBadge.className = 'status-badge status-running';
       btnStart.disabled = true;
       btnStop.disabled = false;
+      btnResume.style.display = 'none';
     } else {
       sessionBadge.textContent = 'Ready';
       sessionBadge.className = 'status-badge status-idle';
       btnStart.disabled = false;
       btnStop.disabled = true;
+      btnResume.style.display = 'none';
     }
 
     const stats = session.stats || { scanned: 0, applied: 0, saved: 0, skipped: 0 };
@@ -365,7 +375,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     const prof = data.userProfile || userProfile || {};
 
     prof.personal = prof.personal || {};
-    prof.personal.fullName = profFullName.value.trim();
+    const fullName = profFullName.value.trim();
+    prof.personal.fullName = fullName;
+    if (fullName) {
+      const parts = fullName.split(/\s+/);
+      prof.personal.firstName = parts[0] || '';
+      prof.personal.lastName = parts.slice(1).join(' ') || '';
+    }
     prof.personal.phone = profPhone.value.trim();
     prof.personal.email = profEmail.value.trim();
     prof.personal.city = profCity.value.trim();
@@ -374,7 +390,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     prof.work.currentRole = prof.work.currentRole || {};
     prof.work.currentRole.jobTitle = profCurrTitle.value.trim();
     prof.work.currentRole.company = profCurrCompany.value.trim();
-    prof.work.currentRole.yearsExperience = parseInt(profYearsExp.value, 10) || 1;
+    const parsedProfExp = parseInt(profYearsExp.value, 10);
+    prof.work.currentRole.yearsExperience = Number.isNaN(parsedProfExp) ? 0 : parsedProfExp;
     prof.work.currentRole.currentSalary = profCurrCtc.value.trim();
 
     prof.work.targetRole = prof.work.targetRole || {};
@@ -510,32 +527,36 @@ document.addEventListener('DOMContentLoaded', async () => {
     savedCountBadge.textContent = saved.length;
     appliedTabCount.textContent = applied.length;
 
-    // Filter Saved Jobs
+    // Filter Saved Jobs (preserve original array index so filtered deletes remove the exact item)
     const savedQuery = (savedSearchInput.value || '').toLowerCase().trim();
-    let filteredSaved = saved.filter(j => {
-      const matchText = `${j.title} ${j.company} ${j.location} ${j.reason || ''} ${j.contactInfo?.summary || ''}`.toLowerCase();
-      const textMatches = !savedQuery || matchText.includes(savedQuery);
-      const contactMatches = !filterContactOnly || Boolean(j.contactInfo?.hasContact);
-      return textMatches && contactMatches;
-    });
+    let filteredSaved = saved
+      .map((j, origIdx) => ({ job: j, origIdx }))
+      .filter(({ job: j }) => {
+        const matchText = `${j.title} ${j.company} ${j.location} ${j.reason || ''} ${j.contactInfo?.summary || ''}`.toLowerCase();
+        const textMatches = !savedQuery || matchText.includes(savedQuery);
+        const contactMatches = !filterContactOnly || Boolean(j.contactInfo?.hasContact);
+        return textMatches && contactMatches;
+      });
 
     if (filteredSaved.length === 0) {
       savedJobsContainer.innerHTML = '<div class="empty-state">No matching saved jobs found.</div>';
     } else {
-      savedJobsContainer.innerHTML = filteredSaved.map((j, idx) => renderJobCard(j, idx, 'saved')).join('');
+      savedJobsContainer.innerHTML = filteredSaved.map(({ job, origIdx }) => renderJobCard(job, origIdx, 'saved')).join('');
     }
 
-    // Filter Applied Jobs
+    // Filter Applied Jobs (preserve original array index)
     const appliedQuery = (appliedSearchInput.value || '').toLowerCase().trim();
-    let filteredApplied = applied.filter(j => {
-      const matchText = `${j.title} ${j.company} ${j.location}`.toLowerCase();
-      return !appliedQuery || matchText.includes(appliedQuery);
-    });
+    let filteredApplied = applied
+      .map((j, origIdx) => ({ job: j, origIdx }))
+      .filter(({ job: j }) => {
+        const matchText = `${j.title} ${j.company} ${j.location}`.toLowerCase();
+        return !appliedQuery || matchText.includes(appliedQuery);
+      });
 
     if (filteredApplied.length === 0) {
       appliedJobsContainer.innerHTML = '<div class="empty-state">No matching applied jobs found.</div>';
     } else {
-      appliedJobsContainer.innerHTML = filteredApplied.map((j, idx) => renderJobCard(j, idx, 'applied')).join('');
+      appliedJobsContainer.innerHTML = filteredApplied.map(({ job, origIdx }) => renderJobCard(job, origIdx, 'applied')).join('');
     }
 
     // Attach individual delete handlers
@@ -543,11 +564,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       btn.addEventListener('click', async (e) => {
         const type = e.currentTarget.dataset.type;
         const index = parseInt(e.currentTarget.dataset.idx, 10);
+        if (Number.isNaN(index) || index < 0) return;
         if (type === 'saved') {
-          saved.splice(index, 1);
+          if (index < saved.length) saved.splice(index, 1);
           await chrome.storage.local.set({ savedJobs: saved });
         } else {
-          applied.splice(index, 1);
+          if (index < applied.length) applied.splice(index, 1);
           await chrome.storage.local.set({ appliedJobs: applied });
         }
         renderJobs();
@@ -696,16 +718,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     let totalSessions = 0;
     let skipReasons = {};
 
-    const today = new Date();
+    const now = new Date();
+    const todayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const isMatchDate = (dateKey) => {
       if (period === 'all') return true;
-      const targetDate = new Date(dateKey);
-      if (isNaN(targetDate.getTime())) return false;
+      const parts = String(dateKey).split('-').map(Number);
+      if (parts.length !== 3 || parts.some(Number.isNaN)) return false;
+      const targetDate = new Date(parts[0], parts[1] - 1, parts[2]);
 
-      const diffDays = Math.floor((today - targetDate) / (1000 * 60 * 60 * 24));
+      const diffDays = Math.round((todayLocal - targetDate) / (1000 * 60 * 60 * 24));
       if (period === 'daily') return diffDays === 0;
-      if (period === 'weekly') return diffDays <= 7;
-      if (period === 'monthly') return diffDays <= 30;
+      if (period === 'weekly') return diffDays >= 0 && diffDays <= 7;
+      if (period === 'monthly') return diffDays >= 0 && diffDays <= 30;
       return true;
     };
 
@@ -836,6 +860,15 @@ document.addEventListener('DOMContentLoaded', async () => {
       sessionBadge.textContent = 'Verification';
       sessionBadge.className = 'status-badge status-paused';
       btnResume.style.display = 'inline-flex';
+      btnResume.disabled = false;
+    }
+
+    if (request.action === 'SESSION_RESUMED') {
+      sessionBadge.textContent = 'Running';
+      sessionBadge.className = 'status-badge status-running';
+      btnStart.disabled = true;
+      btnStop.disabled = false;
+      btnResume.style.display = 'none';
     }
 
     if (request.action === 'ANALYTICS_UPDATED') {
