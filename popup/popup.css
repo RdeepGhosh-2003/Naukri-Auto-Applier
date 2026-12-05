@@ -600,6 +600,50 @@ input:focus, select:focus {
   color: var(--accent-red);
 }
 
+.badge-applied {
+  background: rgba(16, 185, 129, 0.18);
+  color: var(--accent-emerald);
+}
+
+.dashboard-recent-applied {
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  overflow: hidden;
+}
+
+.recent-applied-label {
+  color: var(--accent-emerald);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.recent-applied-link {
+  color: var(--text-primary);
+  font-weight: 600;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-applied-link:hover {
+  text-decoration: underline;
+}
+
+.recent-applied-meta {
+  color: var(--text-secondary);
+  font-size: 10px;
+  white-space: nowrap;
+  margin-left: auto;
+}
+
 /* 📞 RECRUITER CONTACT BOX */
 .contact-box {
   margin-top: 8px;
@@ -706,6 +750,55 @@ input:focus, select:focus {
   padding-right: 4px;
   display: flex;
   flex-direction: column;
+  gap: 6px;
+}
+
+.logs-list-container {
+  max-height: 135px;
+  overflow-y: auto;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.logs-applied-row {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-left: 3px solid var(--accent-emerald);
+  border-radius: var(--radius-sm);
+  padding: 6px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.logs-applied-row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.logs-applied-title {
+  color: var(--accent-blue);
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logs-applied-title:hover {
+  text-decoration: underline;
+}
+
+.logs-applied-sub {
+  font-size: 10px;
+  color: var(--text-secondary);
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 

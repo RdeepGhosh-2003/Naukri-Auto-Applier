@@ -411,38 +411,75 @@ async function handleSaveJob(job) {
   }
 }
 
+function normalizeJobUrl(url) {
+  return String(url || '').split('#')[0].split('?')[0].trim();
+}
+
+function enrichJobWithPendingContext(job, tabId) {
+  const pending = tabId ? pendingDetailApplies.get(tabId) : null;
+  if (!pending || !pending.job) return job;
+  const p = pending.job;
+  const isGenericTitle = !job.title || job.title === 'Job' || job.title === 'Job Listing' || job.title.toLowerCase().includes('naukri.com');
+  const isGenericCompany = !job.company || job.company === 'Company' || job.company === 'Naukri Listing';
+  return {
+    ...p,
+    ...job,
+    id: job.id || p.id,
+    title: isGenericTitle ? (p.title || job.title) : job.title,
+    company: isGenericCompany ? (p.company || job.company) : job.company,
+    location: job.location || p.location,
+    salary: job.salary || p.salary,
+    url: (job.url && !job.url.includes('/saveApply')) ? job.url : (p.url || job.url),
+    contactInfo: (job.contactInfo && job.contactInfo.hasContact) ? job.contactInfo : (p.contactInfo || job.contactInfo)
+  };
+}
+
 async function handleJobApplied(job) {
   try {
     const data = await chrome.storage.local.get(['appliedJobs']);
     const appliedJobs = data.appliedJobs || [];
 
-    const exists = appliedJobs.some(j => (j.id && j.id === job.id) || (j.url && j.url === job.url));
+    const normUrl = normalizeJobUrl(job.url);
+    const exists = appliedJobs.some(j =>
+      (j.id && job.id && String(j.id) === String(job.id)) ||
+      (normUrl && normalizeJobUrl(j.url) === normUrl)
+    );
+    let recordedJob = null;
     if (!exists) {
-      const newJob = {
+      recordedJob = {
         ...job,
+        url: normUrl || job.url,
         appliedAt: new Date().toLocaleString('en-US', {
           year: 'numeric', month: 'short', day: 'numeric',
           hour: '2-digit', minute: '2-digit'
         })
       };
-      appliedJobs.unshift(newJob);
+      appliedJobs.unshift(recordedJob);
       if (appliedJobs.length > 500) appliedJobs.pop();
 
       await chrome.storage.local.set({ appliedJobs });
+    } else {
+      recordedJob = appliedJobs.find(j =>
+        (j.id && job.id && String(j.id) === String(job.id)) ||
+        (normUrl && normalizeJobUrl(j.url) === normUrl)
+      ) || job;
     }
 
     // Update stats atomically
     await updateSessionStats({ applied: 1 });
 
-    await appendSessionLog(`✅ Applied: "${job.title}" at "${job.company}"!`, 'success');
+    const locPart = recordedJob.location ? ` (${recordedJob.location})` : '';
+    const viaPart = recordedJob.appliedVia ? ` [${recordedJob.appliedVia}]` : '';
+    await appendSessionLog(`✅ Applied: "${recordedJob.title}" at "${recordedJob.company}"${locPart}${viaPart}!`, 'success');
+    chrome.runtime.sendMessage({ action: 'APPLIED_JOB_RECORDED', job: recordedJob }).catch(() => {});
 
     // Also if job had direct recruiter contact, save a copy in savedJobs tagged as Contact Available!
-    if (job.contactInfo?.email || job.contactInfo?.phone) {
+    if (recordedJob.contactInfo?.email || recordedJob.contactInfo?.phone) {
       const sData = await chrome.storage.local.get(['savedJobs']);
       const sJobs = sData.savedJobs || [];
-      if (!sJobs.some(j => (j.id && j.id === job.id) || (j.url && j.url === job.url))) {
+      if (!sJobs.some(j => (j.id && recordedJob.id && j.id === recordedJob.id) || (normUrl && normalizeJobUrl(j.url) === normUrl))) {
         sJobs.unshift({
-          ...job,
+          ...recordedJob,
           reason: 'Applied + 📞 Direct Recruiter Contact',
           savedAt: new Date().toLocaleString('en-US', {
             year: 'numeric', month: 'short', day: 'numeric',
@@ -453,7 +490,7 @@ async function handleJobApplied(job) {
       }
     }
 
-    return { success: true };
+    return { success: true, job: recordedJob };
   } catch (err) {
     console.error('[Background] Job applied error:', err);
     return { success: false, error: err.message };
@@ -631,14 +668,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === 'SAVE_JOB' && request.job) {
-    handleSaveJob(request.job)
+    const enrichedSave = enrichJobWithPendingContext(request.job, sender.tab?.id);
+    handleSaveJob(enrichedSave)
       .then(res => sendResponse(res))
       .catch(err => sendResponse({ success: false, error: err.message }));
     return true;
   }
 
   if (request.action === 'JOB_APPLIED' && request.job) {
-    handleJobApplied(request.job)
+    const enrichedApplied = enrichJobWithPendingContext(request.job, sender.tab?.id);
+    handleJobApplied(enrichedApplied)
       .then(res => sendResponse(res))
       .catch(err => sendResponse({ success: false, error: err.message }));
     return true;

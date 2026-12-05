@@ -81,6 +81,12 @@
           </div>
         </div>
 
+        <div id="dashboard-recent-applied" class="dashboard-recent-applied" style="display: none;">
+          <span class="recent-applied-label">✅ Latest Applied:</span>
+          <a id="dashboard-recent-applied-link" href="#" target="_blank" class="recent-applied-link"></a>
+          <span id="dashboard-recent-applied-meta" class="recent-applied-meta"></span>
+        </div>
+
         <div class="console-card">
           <div class="console-header">
             <span>Terminal Activity Log</span>
@@ -295,6 +301,20 @@
           <h4 class="card-subtitle" id="logs-table-heading">Filter Drop-off Breakdown (Why Jobs Were Skipped)</h4>
           <div id="logs-breakdown-container" class="dropoff-container">
             <!-- Dynamically populated dropoff bars with max-height 145px overflow-y auto -->
+          </div>
+        </div>
+
+        <div class="logs-dropoff-card">
+          <h4 class="card-subtitle">✅ Applied Jobs Log (<span id="logs-applied-count">0</span>)</h4>
+          <div id="logs-applied-container" class="logs-list-container">
+            <div class="empty-state" style="padding: 12px 0;">No applied jobs recorded yet.</div>
+          </div>
+        </div>
+
+        <div class="logs-dropoff-card">
+          <h4 class="card-subtitle">📜 Session Activity Logs</h4>
+          <div id="logs-activity-container" class="console-body" style="height: 120px;">
+            <div class="log-entry log-info">[System] No session logs yet.</div>
           </div>
         </div>
 

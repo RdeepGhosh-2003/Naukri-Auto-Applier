@@ -711,7 +711,7 @@
           log(`🎉 Successfully applied to "${title}" at "${company}"!`, 'success');
           await sendRuntimeMessage({
             action: 'JOB_APPLIED',
-            job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, contactInfo }
+            job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, appliedVia: 'Inline Wizard', contactInfo }
           });
           card.style.border = '2px solid #10b981';
           return 'applied';
@@ -1123,6 +1123,23 @@
     }
     if (!company) company = 'Company';
     const jobUrl = window.location.href.split('#')[0];
+    const urlIdMatch = jobUrl.match(/-(\d{7,15})(?:\?|$)/);
+    const jobId = urlIdMatch ? urlIdMatch[1] : null;
+
+    const headerContainer = document.querySelector('.styles_job-header-container___0wLZ, [class*="job-header"], [class*="jd-header"]');
+    const headerText = headerContainer ? headerContainer.innerText : '';
+    const salEl = document.querySelector('.styles_jhc__salary__jdfEC, [class*="salary-container"], [class*="salary"]');
+    let salaryText = (salEl?.textContent || '').trim();
+    if (!salaryText) {
+      const salMatch = headerText.match(/(\d+.*(?:Lacs|LPA|PA|P\.A\.|Per Annum))/i);
+      if (salMatch) salaryText = salMatch[1];
+    }
+    const locEl = document.querySelector('.styles_jhc__loc___Du2H, .styles_jhc__location__W_pVs, [class*="location-container"], [class*="location"], [class*="loc"]');
+    let location = (locEl?.textContent || '').trim();
+    if (!location) {
+      const locAnchor = headerContainer?.querySelector('a[href*="jobs-in-"]');
+      if (locAnchor) location = locAnchor.textContent.trim();
+    }
 
     // Extract recruiter contact from the full page text if available
     const pageFullText = `${title}\n${company}\n${document.body?.innerText || ''}`;
@@ -1290,7 +1307,7 @@
       updateFloatingPill('🎉 Applied Successfully!', { isDone: true, status: 'success', showStop: false });
       await sendRuntimeMessage({
         action: 'JOB_APPLIED',
-        job: { title, company, url: jobUrl, contactInfo }
+        job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, appliedVia: '1-Click Apply', contactInfo }
       });
       await sleep(1000);
       return finishDetail('applied');
@@ -1307,7 +1324,7 @@
       updateFloatingPill('🎉 Applied Successfully!', { isDone: true, status: 'success', showStop: false });
       await sendRuntimeMessage({
         action: 'JOB_APPLIED',
-        job: { title, company, url: jobUrl, contactInfo }
+        job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, appliedVia: 'Screening Wizard', contactInfo }
       });
       await sleep(1000);
       return finishDetail('applied');
@@ -1608,21 +1625,24 @@
       pageText.includes('applied successfully') ||
       pageText.includes('application sent') ||
       pageText.includes('successfully applied') ||
-      pageText.includes('thank you for applying')
+      pageText.includes('thank you for applying') ||
+      pageText.includes('your application has been submitted')
     ) {
       log('🎉 Application confirmed on saveApply page!', 'success');
       playAudioChime();
       updateFloatingPill('🎉 Applied Successfully!', { isDone: true, status: 'success', showStop: false });
 
+      await sendRuntimeMessage({
+        action: 'JOB_APPLIED',
+        job: {
+          title: (document.querySelector('h1')?.textContent || document.title || 'Job Listing').trim(),
+          company: 'Naukri Listing',
+          url: window.location.href.split('#')[0],
+          appliedVia: 'Naukri Apply'
+        }
+      });
+
       if (isPendingChild) {
-        await sendRuntimeMessage({
-          action: 'JOB_APPLIED',
-          job: {
-            title: document.title || 'Job Listing',
-            company: 'Naukri Listing',
-            url: window.location.href
-          }
-        });
         await sendRuntimeMessage({
           action: 'DETAIL_APPLY_FINISHED',
           status: 'applied'

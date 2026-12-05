@@ -21,6 +21,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const progressText = document.getElementById('progress-text');
   const progressBarFill = document.getElementById('progress-bar-fill');
+  const dashboardRecentApplied = document.getElementById('dashboard-recent-applied');
+  const dashboardRecentAppliedLink = document.getElementById('dashboard-recent-applied-link');
+  const dashboardRecentAppliedMeta = document.getElementById('dashboard-recent-applied-meta');
 
   // Rules elements
   const ruleQuery = document.getElementById('rule-query');
@@ -95,6 +98,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   const logsMetricSaved = document.getElementById('logs-metric-saved');
   const logsMetricSkipped = document.getElementById('logs-metric-skipped');
   const logsBreakdownContainer = document.getElementById('logs-breakdown-container');
+  const logsAppliedCount = document.getElementById('logs-applied-count');
+  const logsAppliedContainer = document.getElementById('logs-applied-container');
+  const logsActivityContainer = document.getElementById('logs-activity-container');
   const btnExportLogs = document.getElementById('btn-export-logs');
   const btnClearHistory = document.getElementById('btn-clear-history');
 
@@ -160,8 +166,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       renderLogs(data.sessionLogs);
     }
 
+    renderDashboardRecentApplied(data.appliedJobs || []);
     renderJobs();
     renderAnalytics('daily');
+    renderLogsTabHistory();
   }
 
   // Populate rules and profile inputs
@@ -244,30 +252,61 @@ document.addEventListener('DOMContentLoaded', async () => {
     progressBarFill.style.width = `${pct}%`;
   }
 
-  // Render logs
-  function renderLogs(logs) {
-    if (!logs || logs.length === 0) {
-      consoleLogs.innerHTML = '<div class="log-entry log-info">[System] Naukri Auto-Applier ready.</div>';
+  // Render latest applied banner on Dashboard
+  function renderDashboardRecentApplied(appliedJobs = []) {
+    if (!dashboardRecentApplied || !dashboardRecentAppliedLink || !dashboardRecentAppliedMeta) return;
+    if (!Array.isArray(appliedJobs) || appliedJobs.length === 0) {
+      dashboardRecentApplied.style.display = 'none';
       return;
     }
-    consoleLogs.innerHTML = logs.map(l => {
+    const latest = appliedJobs[0];
+    dashboardRecentApplied.style.display = 'flex';
+    dashboardRecentAppliedLink.textContent = `${latest.title || 'Job'} — ${latest.company || 'Company'}`;
+    dashboardRecentAppliedLink.href = latest.url || '#';
+    dashboardRecentAppliedMeta.textContent = latest.appliedAt || 'Applied';
+  }
+
+  // Render logs (shared for Dashboard Terminal Log & Logs Tab Activity feed)
+  function buildLogsHtml(logs) {
+    if (!logs || logs.length === 0) {
+      return '<div class="log-entry log-info">[System] Naukri Auto-Applier ready.</div>';
+    }
+    return logs.map(l => {
       const cls = l.type === 'success' ? 'log-success' :
                   l.type === 'warning' ? 'log-warning' :
                   l.type === 'error' ? 'log-error' : 'log-info';
-      return `<div class="log-entry ${cls}">[${l.timestamp}] ${escapeHtml(l.message)}</div>`;
+      return `<div class="log-entry ${cls}">[${escapeHtml(l.timestamp || '')}] ${escapeHtml(l.message || '')}</div>`;
     }).join('');
+  }
+
+  function renderLogs(logs) {
+    const html = buildLogsHtml(logs);
+    consoleLogs.innerHTML = html;
     consoleLogs.scrollTop = consoleLogs.scrollHeight;
+    if (logsActivityContainer) {
+      logsActivityContainer.innerHTML = html;
+      logsActivityContainer.scrollTop = logsActivityContainer.scrollHeight;
+    }
   }
 
   function appendSingleLog(logItem) {
     const cls = logItem.type === 'success' ? 'log-success' :
                 logItem.type === 'warning' ? 'log-warning' :
                 logItem.type === 'error' ? 'log-error' : 'log-info';
+    const text = `[${logItem.timestamp}] ${logItem.message}`;
     const div = document.createElement('div');
     div.className = `log-entry ${cls}`;
-    div.textContent = `[${logItem.timestamp}] ${logItem.message}`;
+    div.textContent = text;
     consoleLogs.appendChild(div);
     consoleLogs.scrollTop = consoleLogs.scrollHeight;
+
+    if (logsActivityContainer) {
+      const div2 = document.createElement('div');
+      div2.className = `log-entry ${cls}`;
+      div2.textContent = text;
+      logsActivityContainer.appendChild(div2);
+      logsActivityContainer.scrollTop = logsActivityContainer.scrollHeight;
+    }
   }
 
   function escapeHtml(str) {
@@ -549,7 +588,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let filteredApplied = applied
       .map((j, origIdx) => ({ job: j, origIdx }))
       .filter(({ job: j }) => {
-        const matchText = `${j.title} ${j.company} ${j.location}`.toLowerCase();
+        const matchText = `${j.title} ${j.company} ${j.location} ${j.salary || ''} ${j.appliedVia || ''} ${j.appliedAt || ''}`.toLowerCase();
         return !appliedQuery || matchText.includes(appliedQuery);
       });
 
@@ -579,9 +618,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function renderJobCard(job, idx, type) {
     const isSaved = type === 'saved';
-    const reasonBadge = job.reason
-      ? `<span class="job-badge ${job.reason.includes('Incomplete') ? 'badge-incomplete' : 'badge-reason'}">${escapeHtml(job.reason)}</span>`
-      : '';
+    let statusBadge = '';
+    if (isSaved) {
+      statusBadge = job.reason
+        ? `<span class="job-badge ${job.reason.includes('Incomplete') ? 'badge-incomplete' : 'badge-reason'}">${escapeHtml(job.reason)}</span>`
+        : '';
+    } else {
+      const viaLabel = job.appliedVia ? ` · ${escapeHtml(job.appliedVia)}` : '';
+      statusBadge = `<span class="job-badge badge-applied">✅ Applied${viaLabel}</span>`;
+    }
 
     // Contact Box
     let contactHtml = '';
@@ -618,8 +663,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         <div class="job-card-meta">
           <span>📍 ${escapeHtml(job.location || 'India')}</span>
           ${job.salary ? `<span>💰 ${escapeHtml(job.salary)}</span>` : ''}
-          <span>🕒 ${escapeHtml(job.savedAt || job.appliedAt || '')}</span>
-          ${reasonBadge}
+          <span>🕒 ${escapeHtml(isSaved ? (job.savedAt || '') : (job.appliedAt ? `Applied: ${job.appliedAt}` : ''))}</span>
+          ${statusBadge}
         </div>
         ${contactHtml}
       </div>
@@ -798,6 +843,43 @@ document.addEventListener('DOMContentLoaded', async () => {
         `;
       }).filter(Boolean).join('');
     }
+
+    await renderLogsTabHistory();
+  }
+
+  async function renderLogsTabHistory() {
+    if (!logsAppliedContainer && !logsActivityContainer) return;
+    const data = await chrome.storage.local.get(['appliedJobs', 'sessionLogs']);
+    const applied = data.appliedJobs || [];
+    const logs = data.sessionLogs || [];
+
+    if (logsAppliedCount) logsAppliedCount.textContent = applied.length;
+
+    if (logsAppliedContainer) {
+      if (applied.length === 0) {
+        logsAppliedContainer.innerHTML = '<div class="empty-state" style="padding: 12px 0;">No applied jobs recorded yet.</div>';
+      } else {
+        logsAppliedContainer.innerHTML = applied.map(j => `
+          <div class="logs-applied-row">
+            <div class="logs-applied-row-top">
+              <a href="${escapeHtml(j.url || '#')}" target="_blank" class="logs-applied-title">${escapeHtml(j.title || 'Untitled Role')}</a>
+              <span class="job-badge badge-applied">✅ Applied${j.appliedVia ? ` · ${escapeHtml(j.appliedVia)}` : ''}</span>
+            </div>
+            <div class="logs-applied-sub">
+              <span>🏢 ${escapeHtml(j.company || 'Company')}</span>
+              <span>📍 ${escapeHtml(j.location || 'India')}</span>
+              ${j.salary ? `<span>💰 ${escapeHtml(j.salary)}</span>` : ''}
+              ${j.appliedAt ? `<span>🕒 ${escapeHtml(j.appliedAt)}</span>` : ''}
+            </div>
+          </div>
+        `).join('');
+      }
+    }
+
+    if (logsActivityContainer) {
+      logsActivityContainer.innerHTML = buildLogsHtml(logs);
+      logsActivityContainer.scrollTop = logsActivityContainer.scrollHeight;
+    }
   }
 
   btnExportLogs.addEventListener('click', async () => {
@@ -841,7 +923,15 @@ document.addEventListener('DOMContentLoaded', async () => {
       const pct = Math.min(100, Math.round(((stats.applied || 0) / maxJobs) * 100));
       progressBarFill.style.width = `${pct}%`;
 
+      chrome.storage.local.get(['appliedJobs']).then(d => renderDashboardRecentApplied(d.appliedJobs || []));
       renderJobs();
+      renderLogsTabHistory();
+    }
+
+    if (request.action === 'APPLIED_JOB_RECORDED') {
+      chrome.storage.local.get(['appliedJobs']).then(d => renderDashboardRecentApplied(d.appliedJobs || []));
+      renderJobs();
+      renderLogsTabHistory();
     }
 
     if (request.action === 'NEW_LOG') {
@@ -875,6 +965,29 @@ document.addEventListener('DOMContentLoaded', async () => {
       renderAnalytics(currentLogsPeriod);
     }
   });
+
+  if (chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local') return;
+      if (changes.autoApplySession?.newValue) {
+        updateSessionUI(changes.autoApplySession.newValue);
+      }
+      if (changes.appliedJobs) {
+        renderDashboardRecentApplied(changes.appliedJobs.newValue || []);
+        renderJobs();
+        renderLogsTabHistory();
+      }
+      if (changes.savedJobs) {
+        renderJobs();
+      }
+      if (changes.sessionLogs) {
+        renderLogs(changes.sessionLogs.newValue || []);
+      }
+      if (changes.analyticsHistory) {
+        renderAnalytics(currentLogsPeriod);
+      }
+    });
+  }
 
   // Theme Toggle
   themeToggleBtn.addEventListener('click', () => {

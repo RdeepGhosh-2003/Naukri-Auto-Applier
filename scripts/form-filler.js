@@ -1524,11 +1524,11 @@
       return false;
     }
 
-    const successRegex = /(applied successfully|application sent|successfully applied|you have applied to this job|application submitted|thank you for applying)/i;
+    const successRegex = /(applied successfully|application sent|successfully applied|you have applied to this job|application submitted|your application has been submitted|application has been sent|thank you for applying)/i;
     if (
       successRegex.test(scopeText) ||
       successRegex.test(docText) ||
-      Boolean(document.querySelector('.apply-success, [class*="success-msg"], [class*="applied-msg"], .msg-success, [class*="toast-success"], [class*="successToast"]'))
+      Boolean(document.querySelector('.apply-success, [class*="apply-success" i], [class*="applied-toast" i], [class*="success-msg"], [class*="applied-msg"], .msg-success, [class*="toast-success"], [class*="successToast"]'))
     ) {
       return true;
     }
