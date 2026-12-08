@@ -1530,31 +1530,24 @@
   // Check if application is already submitted
   function isApplicationSubmitted(containerArg) {
     const scope = containerArg || document;
-    const scopeText = (scope.textContent || '').toLowerCase();
-    const docText = (document.body?.textContent || '').toLowerCase();
+    const isScopedElement = scope !== document && scope !== document.body && scope !== document.documentElement;
+    const scopeText = isScopedElement ? (scope.textContent || '').toLowerCase() : '';
 
     // Rejection / error checks (DO NOT treat rejection as submitted)
+    const bodyTextLower = (document.body?.innerText ?? document.body?.textContent ?? '').toLowerCase();
     if (
       scopeText.includes('your application was not accepted') ||
       scopeText.includes('application was not accepted') ||
       scopeText.includes('please answer all mandatory questions') ||
       scopeText.includes('due to incomplete information') ||
-      docText.includes('your application was not accepted')
+      bodyTextLower.includes('your application was not accepted')
     ) {
       return false;
     }
 
     const successRegex = /(applied successfully|application sent|successfully applied|you have applied to this job|you have successfully applied|you have applied|application submitted|your application has been submitted|application has been sent|application received|we have received your application|your response has been recorded|your responses have been saved|thank you for applying|thanks for applying)/i;
-    if (
-      successRegex.test(scopeText) ||
-      successRegex.test(docText) ||
-      Boolean(document.querySelector('.apply-success, [class*="apply-success" i], [class*="applied-toast" i], [class*="success-msg"], [class*="applied-msg"], .msg-success, [class*="toast-success"], [class*="successToast"]'))
-    ) {
-      return true;
-    }
 
-    // Check if detail page Apply button transitioned to #already-applied or "Applied"
-    // Scope header applied checks to job header first so Similar Jobs badges never cause false positives
+    // 1. Definite DOM badge transition on job header (#apply-button -> #already-applied)
     const headerAppliedEl = document.querySelector(
       '#job_header #already-applied, #job_header .already-applied, [class*="job-header"] #already-applied, [class*="job-header"] .already-applied, [class*="jd-header"] .already-applied, [class*="apply-button-container"] [id*="already-applied"]'
     );
@@ -1570,22 +1563,51 @@
       }
     }
 
-    // Check confirmation banners / toasts outside the drawer scope as well
-    const toastNodes = document.querySelectorAll(
-      '[class*="toast" i], [role="alert"], [class*="snackbar" i], [class*="apply-status" i], [class*="applySuccess" i]'
-    );
-    for (const node of toastNodes) {
-      if (isElementVisible(node) && successRegex.test(node.textContent || '')) {
-        return true;
-      }
-    }
-
     const applyBtn = document.getElementById('apply-button') ||
                      document.querySelector('button.apply-button, [class*="apply-button"]');
     if (applyBtn) {
       const txt = (applyBtn.textContent || applyBtn.value || '').trim().toLowerCase();
       if (txt === 'applied' || txt === 'already applied' || (applyBtn.disabled && txt.includes('applied'))) {
         return true;
+      }
+    }
+
+    // Never treat job-description/greeting text as submitted while an open drawer still has unanswered questions
+    const activeDrawer = getActiveContainer();
+    const drawerHasPendingQuestions = Boolean(activeDrawer && activeDrawer !== document.body && hasUnansweredQuestions(activeDrawer));
+
+    // 2. Scoped confirmation text (inside drawer/chatbot when not showing unanswered questions, or explicitly inside confirmation banner)
+    if (isScopedElement && successRegex.test(scopeText)) {
+      if (!hasUnansweredQuestions(scope)) {
+        return true;
+      }
+    }
+
+    // 3. Dedicated saveApply landing page OR visible toast / status / chatbot confirmation nodes (never raw JD body/scripts)
+    if (window.location.pathname.includes('/myapply/saveApply') && successRegex.test(bodyTextLower)) {
+      return true;
+    }
+
+    const toastNodes = document.querySelectorAll(
+      '[class*="toast" i], [role="alert"], [class*="snackbar" i], .apply-message, [class*="apply-status" i], ' +
+      '[class*="applySuccess" i], .apply-success, [class*="apply-success" i], [class*="applied-toast" i], ' +
+      '[class*="success-msg" i], [class*="applied-msg" i], .msg-success, [class*="toast-success" i], [class*="successToast" i]'
+    );
+    for (const node of toastNodes) {
+      if (node.closest('#job_desc, [class*="job-desc" i], [class*="simjobs" i]')) continue;
+      if (isElementVisible(node) && !drawerHasPendingQuestions) {
+        if (successRegex.test(node.textContent || '') || /applied/i.test(node.textContent || '')) {
+          return true;
+        }
+      }
+    }
+
+    if (!drawerHasPendingQuestions) {
+      const botMsgs = document.querySelectorAll('.chatbot_MessageContainer .botMsg, .chatbot_MessageContainer [class*="bot-msg" i]');
+      for (const msg of botMsgs) {
+        if (isElementVisible(msg) && successRegex.test(msg.textContent || '')) {
+          return true;
+        }
       }
     }
 

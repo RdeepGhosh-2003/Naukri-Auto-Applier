@@ -1239,7 +1239,7 @@
       return { state: 'missing' };
     }
 
-    const applyState = await waitForDetailApplyState(8000);
+    const applyState = await waitForDetailApplyState(10000);
     if (applyState.state === 'halted') return finishDetail('skipped', 'halted');
 
     if (applyState.state === 'already_applied') {
@@ -1255,6 +1255,32 @@
     const applyBtn = applyState.element;
 
     if (!applyBtn) {
+      // Check if an interactive form / questionnaire drawer is already open on the page before assuming missing
+      const openDrawer = window.NaukriFormFiller?.getActiveContainer?.();
+      if (openDrawer && openDrawer !== document.body && !isHalted) {
+        const inlineRes = await executeApplicationWizard(profile, settings, isManual);
+        if (inlineRes.success) {
+          log(`🎉 Application submitted successfully for "${title}" at "${company}"!`, 'success');
+          playAudioChime();
+          setBtnUi('🎉 Applied Successfully!', '#059669', false);
+          await sendRuntimeMessage({
+            action: 'JOB_APPLIED',
+            job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, appliedVia: 'Screening Wizard', contactInfo }
+          });
+          await sleep(1000);
+          return finishDetail('applied');
+        }
+        const shouldOpenInlineTab = settings.openManualTab !== false;
+        await sendRuntimeMessage({
+          action: 'SAVE_JOB',
+          job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason: 'Incomplete: Manual Details Required', contactInfo }
+        });
+        if (shouldOpenInlineTab || isManual) {
+          startManualApplyWatcher({ id: jobId, title, company, location, salary: salaryText, url: jobUrl, contactInfo });
+        }
+        return finishDetail('saved', 'unresolved_fields', shouldOpenInlineTab);
+      }
+
       // Check if already applied text exists on page
       const bodyText = (document.body?.innerText || '').toLowerCase();
       if (bodyText.includes('already applied') || bodyText.includes('you have already applied')) {

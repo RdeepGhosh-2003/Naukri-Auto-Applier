@@ -291,6 +291,26 @@ async function handleStopAutoApply() {
   return { success: true };
 }
 
+async function handlePauseAutoApply() {
+  const data = await chrome.storage.local.get(['autoApplySession']);
+  const session = data.autoApplySession;
+  if (!session || !session.isRunning) return { success: false, error: 'No active session' };
+
+  session.isPaused = true;
+  await chrome.storage.local.set({ autoApplySession: session });
+
+  await appendSessionLog(`⏸️ Auto-Apply session paused by user. Open manual tabs remain untouched; click Resume to continue scanning.`, 'warning');
+  chrome.action.setBadgeText({ text: 'II' }).catch(() => {});
+  chrome.action.setBadgeBackgroundColor({ color: '#f59e0b' }).catch(() => {});
+  chrome.runtime.sendMessage({ action: 'SESSION_PAUSED', session }).catch(() => {});
+
+  if (session.tabId) {
+    chrome.tabs.sendMessage(session.tabId, { action: 'HALT_ENGINE' }).catch(() => {});
+  }
+
+  return { success: true, session };
+}
+
 async function handleResumeAutoApply() {
   const data = await chrome.storage.local.get(['autoApplySession']);
   const session = data.autoApplySession;
@@ -301,6 +321,8 @@ async function handleResumeAutoApply() {
   await chrome.storage.local.set({ autoApplySession: session });
 
   await appendSessionLog(`▶️ Auto-Apply session resumed. Continuing search...`, 'info');
+  chrome.action.setBadgeText({ text: String(session.stats?.applied || 0) }).catch(() => {});
+  chrome.action.setBadgeBackgroundColor({ color: '#059669' }).catch(() => {});
   chrome.runtime.sendMessage({ action: 'SESSION_RESUMED', session }).catch(() => {});
 
   // Notify any paused detail tabs first, then the main crawl tab
@@ -569,12 +591,31 @@ async function handleApplyJobInTab(job, senderTabId, settings = {}) {
       if (senderTabId) createOpts.openerTabId = senderTabId;
       const childTab = await chrome.tabs.create(createOpts);
 
-      // 90-second timeout so multi-step questionnaires and slow pages do not prematurely abort
+      // 90-second timeout so multi-step questionnaires and slow pages do not stall the crawler
       const timeoutId = setTimeout(async () => {
         if (pendingDetailApplies.has(childTab.id)) {
+          const timedOutEntry = pendingDetailApplies.get(childTab.id);
           pendingDetailApplies.delete(childTab.id);
-          try { await chrome.tabs.remove(childTab.id); } catch (_) {}
-          await appendSessionLog(`⚠️ Timeout waiting for application on "${job.title}". Saving to Saved Jobs.`, 'warning');
+          const keepOnTimeout = timedOutEntry?.settings?.openManualTab !== false;
+          if (!keepOnTimeout) {
+            try { await chrome.tabs.remove(childTab.id); } catch (_) {}
+            await appendSessionLog(`⚠️ Timeout waiting for application on "${job.title}". Saving to Saved Jobs.`, 'warning');
+          } else {
+            const notifId = `timeout_${childTab.id}_${Date.now()}`;
+            notificationTabMap.set(notifId, { tabId: childTab.id });
+            if (chrome.notifications && chrome.notifications.create) {
+              try {
+                chrome.notifications.create(notifId, {
+                  type: 'basic',
+                  iconUrl: chrome.runtime.getURL('icons/icon48.png'),
+                  title: '⏱️ Finish Application in New Tab',
+                  message: `"${job.title}" at "${job.company}" stayed open for manual completion.`,
+                  priority: 1
+                });
+              } catch (_) {}
+            }
+            await appendSessionLog(`⏱️ Page for "${job.title}" took >90s — left open in new tab while scanner continues.`, 'warning');
+          }
           await handleSaveJob({
             ...job,
             reason: 'Application Timeout (Manual Review Required)'
@@ -788,6 +829,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         sendResponse(null);
       }
     });
+    return true;
+  }
+
+  if (request.action === 'PAUSE_AUTO_APPLY') {
+    handlePauseAutoApply()
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ success: false, error: err.message }));
     return true;
   }
 

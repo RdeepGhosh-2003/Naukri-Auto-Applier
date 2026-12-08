@@ -9,6 +9,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const themeToggleBtn = document.getElementById('theme-toggle-btn');
   const sessionBadge = document.getElementById('session-badge');
   const btnStart = document.getElementById('btn-start');
+  const btnPause = document.getElementById('btn-pause');
   const btnResume = document.getElementById('btn-resume');
   const btnStop = document.getElementById('btn-stop');
   const btnClearLogs = document.getElementById('btn-clear-logs');
@@ -222,20 +223,32 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (isRunning && isPaused) {
       sessionBadge.textContent = 'Paused';
       sessionBadge.className = 'status-badge status-paused';
+      btnStart.style.display = 'none';
       btnStart.disabled = true;
+      if (btnPause) {
+        btnPause.style.display = 'none';
+        btnPause.disabled = true;
+      }
       btnStop.disabled = false;
       btnResume.style.display = 'inline-flex';
       btnResume.disabled = false;
     } else if (isRunning) {
       sessionBadge.textContent = 'Running';
       sessionBadge.className = 'status-badge status-running';
+      btnStart.style.display = 'none';
       btnStart.disabled = true;
+      if (btnPause) {
+        btnPause.style.display = 'inline-flex';
+        btnPause.disabled = false;
+      }
       btnStop.disabled = false;
       btnResume.style.display = 'none';
     } else {
       sessionBadge.textContent = 'Ready';
       sessionBadge.className = 'status-badge status-idle';
+      btnStart.style.display = 'inline-flex';
       btnStart.disabled = false;
+      if (btnPause) btnPause.style.display = 'none';
       btnStop.disabled = true;
       btnResume.style.display = 'none';
     }
@@ -331,15 +344,39 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (res && res.success) {
         sessionBadge.textContent = 'Running';
         sessionBadge.className = 'status-badge status-running';
+        btnStart.style.display = 'none';
+        if (btnPause) {
+          btnPause.style.display = 'inline-flex';
+          btnPause.disabled = false;
+        }
+        btnResume.style.display = 'none';
         btnStop.disabled = false;
       } else {
         sessionBadge.textContent = 'Failed';
         sessionBadge.className = 'status-badge status-idle';
+        btnStart.style.display = 'inline-flex';
         btnStart.disabled = false;
+        if (btnPause) btnPause.style.display = 'none';
         alert('Failed to start session: ' + (res?.error || 'Unknown error'));
       }
     });
   });
+
+  if (btnPause) {
+    btnPause.addEventListener('click', () => {
+      btnPause.disabled = true;
+      sessionBadge.textContent = 'Pausing...';
+      chrome.runtime.sendMessage({ action: 'PAUSE_AUTO_APPLY' }, () => {
+        sessionBadge.textContent = 'Paused';
+        sessionBadge.className = 'status-badge status-paused';
+        btnStart.style.display = 'none';
+        btnPause.style.display = 'none';
+        btnResume.style.display = 'inline-flex';
+        btnResume.disabled = false;
+        btnStop.disabled = false;
+      });
+    });
+  }
 
   btnStop.addEventListener('click', () => {
     btnStop.disabled = true;
@@ -347,7 +384,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     chrome.runtime.sendMessage({ action: 'STOP_AUTO_APPLY' }, () => {
       sessionBadge.textContent = 'Ready';
       sessionBadge.className = 'status-badge status-idle';
+      btnStart.style.display = 'inline-flex';
       btnStart.disabled = false;
+      if (btnPause) btnPause.style.display = 'none';
       btnResume.style.display = 'none';
     });
   });
@@ -360,6 +399,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }, () => {
       btnResume.style.display = 'none';
       btnResume.disabled = false;
+      btnStart.style.display = 'none';
+      if (btnPause) {
+        btnPause.style.display = 'inline-flex';
+        btnPause.disabled = false;
+      }
       sessionBadge.textContent = 'Running';
       sessionBadge.className = 'status-badge status-running';
     });
@@ -942,14 +986,29 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (request.action === 'SESSION_STOPPED' || request.action === 'SESSION_COMPLETED') {
       sessionBadge.textContent = request.action === 'SESSION_COMPLETED' ? 'Completed' : 'Ready';
       sessionBadge.className = 'status-badge status-idle';
+      btnStart.style.display = 'inline-flex';
       btnStart.disabled = false;
+      if (btnPause) btnPause.style.display = 'none';
       btnStop.disabled = true;
       btnResume.style.display = 'none';
+    }
+
+    if (request.action === 'SESSION_PAUSED') {
+      sessionBadge.textContent = 'Paused';
+      sessionBadge.className = 'status-badge status-paused';
+      btnStart.style.display = 'none';
+      btnStart.disabled = true;
+      if (btnPause) btnPause.style.display = 'none';
+      btnResume.style.display = 'inline-flex';
+      btnResume.disabled = false;
+      btnStop.disabled = false;
     }
 
     if (request.action === 'NOTIFY_CAPTCHA') {
       sessionBadge.textContent = 'Verification';
       sessionBadge.className = 'status-badge status-paused';
+      btnStart.style.display = 'none';
+      if (btnPause) btnPause.style.display = 'none';
       btnResume.style.display = 'inline-flex';
       btnResume.disabled = false;
     }
@@ -957,7 +1016,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (request.action === 'SESSION_RESUMED') {
       sessionBadge.textContent = 'Running';
       sessionBadge.className = 'status-badge status-running';
+      btnStart.style.display = 'none';
       btnStart.disabled = true;
+      if (btnPause) {
+        btnPause.style.display = 'inline-flex';
+        btnPause.disabled = false;
+      }
       btnStop.disabled = false;
       btnResume.style.display = 'none';
     }
