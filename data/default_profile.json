@@ -48,6 +48,7 @@
     "blacklistKeywords": "intern, unpaid, bpo, telecaller, faculty, teaching, night shift",
     "jobFreshness": "1",
     "stepDelayMs": 1200,
+    "openManualTab": true,
     "pauseOnUnansweredQuestions": false,
     "maxJobsPerSession": 25
   },

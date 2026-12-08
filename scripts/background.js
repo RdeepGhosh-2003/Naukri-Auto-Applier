@@ -65,7 +65,7 @@ function updateSessionStats(delta) {
       session.skipReasons = session.skipReasons || {};
 
       if (delta.applied) session.stats.applied = (session.stats.applied || 0) + delta.applied;
-      if (delta.saved) session.stats.saved = (session.stats.saved || 0) + delta.saved;
+      if (delta.saved) session.stats.saved = Math.max(0, (session.stats.saved || 0) + delta.saved);
       if (delta.skipped) {
         session.stats.skipped = (session.stats.skipped || 0) + delta.skipped;
         if (delta.reason) {
@@ -93,7 +93,7 @@ function updateSessionStats(delta) {
       history[today].skipReasons = history[today].skipReasons || {};
 
       if (delta.applied) history[today].applied = (history[today].applied || 0) + delta.applied;
-      if (delta.saved) history[today].saved = (history[today].saved || 0) + delta.saved;
+      if (delta.saved) history[today].saved = Math.max(0, (history[today].saved || 0) + delta.saved);
       if (delta.skipped) {
         history[today].skipped = (history[today].skipped || 0) + delta.skipped;
         if (delta.reason) {
@@ -415,18 +415,31 @@ function normalizeJobUrl(url) {
   return String(url || '').split('#')[0].split('?')[0].trim();
 }
 
+function isGenericTitleValue(title) {
+  if (!title) return true;
+  const trimmed = String(title).trim();
+  const lower = trimmed.toLowerCase();
+  return (
+    trimmed === 'Job' ||
+    trimmed === 'Job Listing' ||
+    lower.includes('naukri.com') ||
+    /^(apply\s*confirmation|application\s*confirmation|saveapply|naukri)$/i.test(trimmed) ||
+    lower.startsWith('apply confirmation')
+  );
+}
+
 function enrichJobWithPendingContext(job, tabId) {
   const pending = tabId ? pendingDetailApplies.get(tabId) : null;
   if (!pending || !pending.job) return job;
   const p = pending.job;
-  const isGenericTitle = !job.title || job.title === 'Job' || job.title === 'Job Listing' || job.title.toLowerCase().includes('naukri.com');
-  const isGenericCompany = !job.company || job.company === 'Company' || job.company === 'Naukri Listing';
+  const genericTitle = isGenericTitleValue(job.title);
+  const genericCompany = !job.company || job.company === 'Company' || job.company === 'Naukri Listing';
   return {
     ...p,
     ...job,
     id: job.id || p.id,
-    title: isGenericTitle ? (p.title || job.title) : job.title,
-    company: isGenericCompany ? (p.company || job.company) : job.company,
+    title: genericTitle ? (p.title || job.title) : job.title,
+    company: genericCompany ? (p.company || job.company) : job.company,
     location: job.location || p.location,
     salary: job.salary || p.salary,
     url: (job.url && !job.url.includes('/saveApply')) ? job.url : (p.url || job.url),
@@ -436,19 +449,43 @@ function enrichJobWithPendingContext(job, tabId) {
 
 async function handleJobApplied(job) {
   try {
-    const data = await chrome.storage.local.get(['appliedJobs']);
+    const data = await chrome.storage.local.get(['appliedJobs', 'savedJobs']);
     const appliedJobs = data.appliedJobs || [];
+    const savedJobs = data.savedJobs || [];
 
     const normUrl = normalizeJobUrl(job.url);
-    const exists = appliedJobs.some(j =>
+    const matchingSavedIdx = savedJobs.findIndex(j =>
       (j.id && job.id && String(j.id) === String(job.id)) ||
-      (normUrl && normalizeJobUrl(j.url) === normUrl)
+      (normUrl && !normUrl.includes('/saveApply') && normalizeJobUrl(j.url) === normUrl)
+    );
+    const matchedSaved = matchingSavedIdx !== -1 ? savedJobs[matchingSavedIdx] : null;
+
+    let enrichedJob = job;
+    if (matchedSaved) {
+      const genericCompany = !job.company || job.company === 'Company' || job.company === 'Naukri Listing';
+      enrichedJob = {
+        ...matchedSaved,
+        ...job,
+        id: job.id || matchedSaved.id,
+        title: isGenericTitleValue(job.title) ? (matchedSaved.title || job.title) : job.title,
+        company: genericCompany ? (matchedSaved.company || job.company) : job.company,
+        location: job.location || matchedSaved.location,
+        salary: job.salary || matchedSaved.salary,
+        url: (job.url && !job.url.includes('/saveApply')) ? job.url : (matchedSaved.url || job.url),
+        contactInfo: (job.contactInfo && job.contactInfo.hasContact) ? job.contactInfo : (matchedSaved.contactInfo || job.contactInfo)
+      };
+    }
+
+    const finalNormUrl = normalizeJobUrl(enrichedJob.url);
+    const exists = appliedJobs.some(j =>
+      (j.id && enrichedJob.id && String(j.id) === String(enrichedJob.id)) ||
+      (finalNormUrl && normalizeJobUrl(j.url) === finalNormUrl)
     );
     let recordedJob = null;
     if (!exists) {
       recordedJob = {
-        ...job,
-        url: normUrl || job.url,
+        ...enrichedJob,
+        url: finalNormUrl || enrichedJob.url,
         appliedAt: new Date().toLocaleString('en-US', {
           year: 'numeric', month: 'short', day: 'numeric',
           hour: '2-digit', minute: '2-digit'
@@ -460,13 +497,23 @@ async function handleJobApplied(job) {
       await chrome.storage.local.set({ appliedJobs });
     } else {
       recordedJob = appliedJobs.find(j =>
-        (j.id && job.id && String(j.id) === String(job.id)) ||
-        (normUrl && normalizeJobUrl(j.url) === normUrl)
-      ) || job;
+        (j.id && enrichedJob.id && String(j.id) === String(enrichedJob.id)) ||
+        (finalNormUrl && normalizeJobUrl(j.url) === finalNormUrl)
+      ) || enrichedJob;
     }
 
-    // Update stats atomically
-    await updateSessionStats({ applied: 1 });
+    // If this job was previously saved as incomplete for manual details, promote it to Applied without double-counting Scanned
+    let promotedFromSaved = false;
+    if (matchingSavedIdx !== -1 && /incomplete|timeout|login|rejected|manual/i.test(String(matchedSaved.reason || ''))) {
+      savedJobs.splice(matchingSavedIdx, 1);
+      await chrome.storage.local.set({ savedJobs });
+      promotedFromSaved = true;
+    }
+
+    // Update stats atomically (avoid double-counting if already in appliedJobs)
+    if (!exists) {
+      await updateSessionStats(promotedFromSaved ? { applied: 1, saved: -1 } : { applied: 1 });
+    }
 
     const locPart = recordedJob.location ? ` (${recordedJob.location})` : '';
     const viaPart = recordedJob.appliedVia ? ` [${recordedJob.appliedVia}]` : '';
@@ -517,8 +564,10 @@ async function handleApplyJobInTab(job, senderTabId, settings = {}) {
 
       await appendSessionLog(`🌐 Opening listing in detail tab: "${job.title}" at "${job.company}" to click Apply...`, 'info');
 
-      // Create child tab in background (active: false prevents interrupting user's focus)
-      const childTab = await chrome.tabs.create({ url: targetUrl, active: false });
+      // Create child tab in background right next to search tab (active: false avoids interrupting user's current tab)
+      const createOpts = { url: targetUrl, active: false };
+      if (senderTabId) createOpts.openerTabId = senderTabId;
+      const childTab = await chrome.tabs.create(createOpts);
 
       // 90-second timeout so multi-step questionnaires and slow pages do not prematurely abort
       const timeoutId = setTimeout(async () => {
@@ -556,15 +605,14 @@ async function handleDetailApplyFinished(childTabId, request) {
     clearTimeout(entry.timeoutId);
     pendingDetailApplies.delete(childTabId);
 
-    // Only pause and keep tab open if the user specifically turned ON "pauseOnUnansweredQuestions".
-    // Default: false -> Incomplete/questionnaire jobs are auto-saved to "Saved Jobs" and the crawler continues.
-    const isPauseRequested = Boolean(
-      entry.settings?.pauseOnUnansweredQuestions ||
-      request.settings?.pauseOnUnansweredQuestions
-    );
+    // Keep job needing manual details open in its new tab WITHOUT pausing or halting the main scanner.
+    const rawOpenPref = entry.settings?.openManualTab !== undefined
+      ? entry.settings.openManualTab
+      : request.settings?.openManualTab;
+    const isOpenManualTabEnabled = rawOpenPref !== undefined ? Boolean(rawOpenPref) : true;
 
     const shouldKeepTabOpen = Boolean(
-      isPauseRequested &&
+      isOpenManualTabEnabled &&
       request.keepTabOpen &&
       request.status !== 'company_site' &&
       request.status !== 'applied' &&
@@ -572,43 +620,31 @@ async function handleDetailApplyFinished(childTabId, request) {
     );
 
     if (shouldKeepTabOpen) {
-      // KEEP TAB OPEN! Bring it to the active front so user can fill the answers
-      try {
-        await chrome.tabs.update(childTabId, { active: true });
-      } catch (_) {}
+      // Keep the new tab open in the background so user can fill details while scanner continues uninterrupted
+      const notifId = `manual_${childTabId}_${Date.now()}`;
+      notificationTabMap.set(notifId, { tabId: childTabId });
 
-      await appendSessionLog(
-        `✍️ Application paused for "${entry.job.title}" at "${entry.job.company}". Tab kept open for you to answer questions.`,
-        'warning'
-      );
-
-      // Halt the engine on the search tab so it stops opening more tabs while user fills this one
-      if (entry.sourceTabId) {
+      if (chrome.notifications && chrome.notifications.create) {
         try {
-          chrome.tabs.sendMessage(entry.sourceTabId, { action: 'HALT_ENGINE' }).catch(() => {});
+          chrome.notifications.create(notifId, {
+            type: 'basic',
+            iconUrl: chrome.runtime.getURL('icons/icon48.png'),
+            title: '✍️ Needs Your Details (Opened in New Tab)',
+            message: `"${entry.job.title}" at "${entry.job.company}" requires your input. Scanner continues in background.`,
+            priority: 1
+          });
         } catch (_) {}
       }
 
-      // Mark session as paused if running
-      try {
-        const data = await chrome.storage.local.get(['autoApplySession']);
-        if (data.autoApplySession && data.autoApplySession.isRunning) {
-          data.autoApplySession.isPaused = true;
-          await chrome.storage.local.set({ autoApplySession: data.autoApplySession });
-        }
-      } catch (_) {}
+      await appendSessionLog(
+        `🗂️ Opened in new tab for you to fill: "${entry.job.title}" at "${entry.job.company}". Scanner continuing...`,
+        'warning'
+      );
     } else {
-      // Close child tab cleanly for company_site, applied, skipped, or saved incomplete jobs
+      // Close child tab cleanly for company_site, applied, skipped, or when openManualTab is disabled
       try {
         await chrome.tabs.remove(childTabId);
       } catch (_) {}
-
-      // Ensure search tab stays active if it was open
-      if (entry.sourceTabId) {
-        try {
-          await chrome.tabs.update(entry.sourceTabId, { active: true });
-        } catch (_) {}
-      }
     }
 
     entry.resolve({ status: request.status, reason: request.reason });

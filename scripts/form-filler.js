@@ -599,9 +599,9 @@
       if (el.id === 'apply-button' || el.id === 'naukri-btn-instant-apply' || el.closest('#naukri-auto-applier-pill') || el.closest('#naukri-standalone-auto-apply-btn')) return false;
       if ((el.classList?.contains && el.classList.contains('close')) || el.getAttribute?.('aria-label') === 'Close' || el.closest?.('.crossIcon, [class*="close" i]')) return false;
 
-      // Never treat chat message history bubbles or action buttons as MCQ options
+      // Never treat chat message history bubbles, bot field pills (.chipMsg), or action buttons as MCQ options
       const isExplicitOptionRole = el.matches?.('input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="radio"], [role="option"]');
-      if (!isExplicitOptionRole && el.closest?.('[class*="bot-msg" i], [class*="botMsg" i], [class*="user-msg" i], [class*="userMsg" i], [class*="footer" i]')) {
+      if (!isExplicitOptionRole && el.closest?.('[class*="bot-msg" i], [class*="botMsg" i], [class*="user-msg" i], [class*="userMsg" i], [class*="footer" i], [class*="botChips" i], .chipMsg')) {
         return false;
       }
 
@@ -676,7 +676,7 @@
     let botMsgNodes = Array.from(container.querySelectorAll(
       '[class*="bot-msg" i], [class*="botMsg" i], [class*="bot-message" i], [class*="botMessage" i], ' +
       '[class*="bot-text" i], [class*="msg-left" i], [class*="left-msg" i], [class*="message-left" i], ' +
-      'div[class*="bot" i] p, div[class*="bot" i] span'
+      '[class*="botChips" i] .chipMsg, li.chatbot_ListItem .chipMsg, div[class*="bot" i] p, div[class*="bot" i] span'
     )).filter(m => {
       if (!isElementVisible(m)) return false;
       if (m.closest('[class*="user-msg" i], [class*="userMsg" i], [class*="msg-right" i]')) return false;
@@ -928,10 +928,11 @@
       }
     }
 
-    // Rule 5: City / Location (from profile)
-    if (!ans && (qText.includes('city') || qText.includes('current location') || qText.includes('where do you live'))) {
-      if (profile.personal?.city) {
-        ans = String(profile.personal.city);
+    // Rule 5: City / Location (from profile — ignore relocation prompts handled by Rule 6)
+    if (!ans && !qText.includes('relocat') && (qText.includes('city') || qText.includes('current location') || qText.includes('where do you live') || qText.includes('where are you located') || qText.includes('your location') || qText.includes('preferred location'))) {
+      const cityVal = profile.personal?.city || (profile.work?.targetRole?.targetLocation ? String(profile.work.targetRole.targetLocation).split(',')[0].trim() : '');
+      if (cityVal) {
+        ans = String(cityVal);
       }
     }
 
@@ -980,12 +981,14 @@
     }
     container.dataset.lastAnsweredBotQ = qText;
 
-    // Click send icon or Naukri chatbot Save (.sendMsg) button, or trigger Enter submission
-    const sendBtn = container.querySelector(
-      '.send .sendMsg, .sendMsg, [id*="sendMsg_"], ' +
-      'button[class*="send" i], [class*="send-icon" i], [class*="sendBtn" i], [aria-label*="send" i], ' +
-      'button[type="submit"], [class*="enter" i], svg[class*="send" i]'
-    ) || chatInput.nextElementSibling;
+    // Click inner .sendMsg Save button first (so clicks fire on both .sendMsg and parent #sendMsg_...), then fallback selectors
+    const sendBtn =
+      container.querySelector('.send .sendMsg, .sendMsg') ||
+      container.querySelector(
+        '[id*="sendMsg_"], button[class*="send" i], [class*="send-icon" i], [class*="sendBtn" i], ' +
+        '[aria-label*="send" i], button[type="submit"], [class*="enter" i], svg[class*="send" i]'
+      ) ||
+      chatInput.nextElementSibling;
 
     const sendDisabled = sendBtn && (sendBtn.classList?.contains('disabled') || sendBtn.closest?.('.disabled'));
     if (sendBtn && sendBtn !== chatInput && !sendDisabled && isElementVisible(sendBtn)) {

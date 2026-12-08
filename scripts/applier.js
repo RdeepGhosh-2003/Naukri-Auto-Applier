@@ -1279,7 +1279,8 @@
           action: 'SAVE_JOB',
           job: { title, company, url: jobUrl, reason: 'Naukri Login Required', contactInfo }
         });
-        return finishDetail('saved', 'login_required', true);
+        const shouldOpenLoginTab = settings.openManualTab !== false;
+        return finishDetail('saved', 'login_required', shouldOpenLoginTab);
       }
 
       log(`⚠️ Apply button not found on "${title}". Saving to Saved Jobs.`, 'warning');
@@ -1356,7 +1357,8 @@
         action: 'SAVE_JOB',
         job: { title, company, url: jobUrl, reason: 'Naukri Login Required', contactInfo }
       });
-      return finishDetail('saved', 'login_required', true);
+      const shouldOpenLoginTab = settings.openManualTab !== false;
+      return finishDetail('saved', 'login_required', shouldOpenLoginTab);
     }
 
     // 5. Check if 1-click apply succeeded immediately without opening drawer
@@ -1393,7 +1395,13 @@
                          wizardResult.reason === 'max_steps_exceeded' ? 'Multi-Step Limit' :
                          (wizardResult.reason || 'Manual Review Required');
 
-      log(`✍️ Application paused: ${failReason}. Please answer the questions and click Apply.`, 'warning');
+      const shouldOpenManualTab = settings.openManualTab !== false;
+      log(
+        shouldOpenManualTab && !isManual
+          ? `🗂️ Needs your details: ${failReason}. Kept open in new tab while scanner continues...`
+          : `✍️ Needs your details: ${failReason}. Please answer the questions and click Apply.`,
+        'warning'
+      );
       playAudioChime();
       setBtnUi('✍️ Please answer questions & click Apply', '#f59e0b', false);
       updateFloatingPill('✍️ Please answer questions & click Apply', { isDone: true, status: 'warning', showStop: false });
@@ -1438,11 +1446,68 @@
 
       await sendRuntimeMessage({
         action: 'SAVE_JOB',
-        job: { title, company, url: jobUrl, reason: saveReason, contactInfo }
+        job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason: saveReason, contactInfo }
       });
-      const shouldPause = Boolean(settings.pauseOnUnansweredQuestions);
-      return finishDetail('saved', failReason, shouldPause /* keepTabOpen */);
+
+      if (shouldOpenManualTab || isManual) {
+        startManualApplyWatcher({
+          id: jobId,
+          title,
+          company,
+          location,
+          salary: salaryText,
+          url: jobUrl,
+          contactInfo
+        });
+      }
+      return finishDetail('saved', failReason, shouldOpenManualTab /* keepTabOpen */);
     }
+  }
+
+  // Watch a kept-open manual-details tab for inline submission (#already-applied / confirmation toast)
+  function startManualApplyWatcher(meta) {
+    if (window._naukriManualWatcherActive) return;
+    window._naukriManualWatcherActive = true;
+    let completed = false;
+    let observer = null;
+    let intervalId = null;
+    let maxWatchTimer = null;
+
+    const cleanup = () => {
+      if (observer) {
+        try { observer.disconnect(); } catch (_) {}
+        observer = null;
+      }
+      if (intervalId) {
+        clearInterval(intervalId);
+        intervalId = null;
+      }
+      if (maxWatchTimer) {
+        clearTimeout(maxWatchTimer);
+        maxWatchTimer = null;
+      }
+    };
+
+    const checkManualCompletion = async () => {
+      if (completed) return;
+      if (!window.NaukriFormFiller?.isApplicationSubmitted()) return;
+      completed = true;
+      cleanup();
+      log(`🎉 Manual application confirmed for "${meta.title}" at "${meta.company}"!`, 'success');
+      playAudioChime();
+      updateFloatingPill('🎉 Applied Successfully!', { isDone: true, status: 'success', showStop: false });
+      await sendRuntimeMessage({
+        action: 'JOB_APPLIED',
+        job: { ...meta, appliedVia: 'Manual Assist' }
+      });
+    };
+
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+      observer = new MutationObserver(() => { checkManualCompletion(); });
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+    }
+    intervalId = setInterval(checkManualCompletion, 1500);
+    maxWatchTimer = setTimeout(cleanup, 30 * 60 * 1000);
   }
 
   // Standalone Job Details Page: Floating UI Widget (Unified with bottom-left status pill)
@@ -1757,7 +1822,7 @@
           action: 'DETAIL_APPLY_FINISHED',
           status: 'saved',
           reason: 'saveApply_rejected',
-          keepTabOpen: Boolean(ctx?.session?.settings?.pauseOnUnansweredQuestions)
+          keepTabOpen: Boolean(ctx?.session?.settings?.openManualTab !== false)
         });
       }
     } else if (
@@ -1782,9 +1847,17 @@
       playAudioChime();
       updateFloatingPill('🎉 Applied Successfully!', { isDone: true, status: 'success', showStop: false });
 
+      let saveApplyJobId = null;
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        const jobsParam = sp.get('strJobsarr');
+        if (jobsParam) saveApplyJobId = String(jobsParam).split(',')[0].trim() || null;
+      } catch (_) {}
+
       await sendRuntimeMessage({
         action: 'JOB_APPLIED',
         job: {
+          id: saveApplyJobId,
           title: (document.querySelector('h1')?.textContent || document.title || 'Job Listing').trim(),
           company: 'Naukri Listing',
           url: window.location.href.split('#')[0],

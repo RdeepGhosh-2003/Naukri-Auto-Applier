@@ -191,7 +191,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     ruleSaveContact.checked = r.saveContactJobs !== false;
     ruleBlockSpam.checked = r.blockAiSpam !== false;
     ruleTitleRelevance.checked = r.matchTitleRelevance !== false;
-    rulePauseUnanswered.checked = Boolean(r.pauseOnUnansweredQuestions);
+    rulePauseUnanswered.checked = r.openManualTab !== undefined ? Boolean(r.openManualTab) : true;
     ruleDelay.value = r.stepDelayMs || 1200;
     ruleMaxJobs.value = r.maxJobsPerSession || 25;
 
@@ -391,7 +391,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     prof.autoApplierSettings.saveContactJobs = ruleSaveContact.checked;
     prof.autoApplierSettings.blockAiSpam = ruleBlockSpam.checked;
     prof.autoApplierSettings.matchTitleRelevance = ruleTitleRelevance.checked;
-    prof.autoApplierSettings.pauseOnUnansweredQuestions = rulePauseUnanswered.checked;
+    prof.autoApplierSettings.openManualTab = rulePauseUnanswered.checked;
+    prof.autoApplierSettings.pauseOnUnansweredQuestions = false;
     prof.autoApplierSettings.stepDelayMs = parseInt(ruleDelay.value, 10) || 1200;
     prof.autoApplierSettings.maxJobsPerSession = parseInt(ruleMaxJobs.value, 10) || 25;
 
