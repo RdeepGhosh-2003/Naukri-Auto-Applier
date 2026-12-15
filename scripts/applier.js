@@ -989,9 +989,20 @@
       if (el.getAttribute('aria-disabled') === 'true') return false;
       if (el.classList.contains('disabled')) return false;
 
-      const txt = (el.textContent || '').toLowerCase().trim();
-      const aria = (el.getAttribute('aria-label') || '').toLowerCase().trim();
-      const title = (el.getAttribute('title') || '').toLowerCase().trim();
+      // Never pick links/buttons inside job cards, company badges, headers, nav, or filters
+      if (el.closest?.(
+        '.srp-jobtuple-wrapper, article.jobTuple, div.cust-job-tuple, div[data-job-id], ' +
+        'header, nav, aside, [class*="filter" i], [class*="comp-dtls" i]'
+      )) {
+        return false;
+      }
+      if (el.classList?.contains('comp-name') || el.classList?.contains('title')) {
+        return false;
+      }
+
+      const txt = (el.textContent || '').replace(/\s+/g, ' ').toLowerCase().trim();
+      const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').toLowerCase().trim();
+      const title = (el.getAttribute('title') || '').replace(/\s+/g, ' ').toLowerCase().trim();
       const href = el.getAttribute('href') || el.href || '';
       const cls = typeof el.className === 'string' ? el.className.toLowerCase() : '';
 
@@ -1000,8 +1011,9 @@
         return false;
       }
 
-      // Check for Next indicator
-      const isNext = txt === 'next' || txt.startsWith('next') || aria === 'next' || aria.includes('next') || title === 'next' || title.includes('next');
+      // Require explicit pagination Next labels (never substring-match names like "Mahendra Nextwealth" or "Next.js Developer")
+      const isNextLabel = (val) => /^next(?:\s*page)?(?:\s*[›»>])?$/.test(val) || /\bnext\s+page\b/.test(val);
+      const isNext = isNextLabel(txt) || isNextLabel(aria) || isNextLabel(title) || cls.includes('pagination-next');
       if (!isNext) return false;
 
       // Reject invalid or undefined destinations
@@ -1010,9 +1022,14 @@
       return true;
     }
 
-    const candidateLinks = Array.from(document.querySelectorAll(
-      '.pagination a, [class*="pagination"] a, [class*="pages"] a, a[class*="styles_btn-secondary"], a.styles_btn-secondary__2AsIP, a.fright, a[aria-label*="Next" i], a[title*="Next" i], .pagination-next, button'
+    const paginationContainer = document.querySelector('#lastCompMark, .pagination, [class*="pagination" i], [class*="pages" i]');
+    const scopedCandidates = paginationContainer
+      ? Array.from(paginationContainer.querySelectorAll('a, button, .pagination-next'))
+      : [];
+    const fallbackCandidates = Array.from(document.querySelectorAll(
+      '.pagination a, [class*="pagination" i] a, [class*="pages" i] a, a[class*="styles_btn-secondary"], a.styles_btn-secondary__2AsIP, .pagination-next, a[aria-label*="Next" i], button[aria-label*="Next" i]'
     ));
+    const candidateLinks = scopedCandidates.length > 0 ? [...scopedCandidates, ...fallbackCandidates] : fallbackCandidates;
     let nextBtn = candidateLinks.find(isValidNextButton);
 
     // Fallback: Check numeric pagination for current page + 1
