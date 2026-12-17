@@ -267,25 +267,36 @@
     return roles.some(role => checkSingleRoleTitleRelevance(title, role));
   }
 
-  // Negative Keywords Blacklist (Strict Word Boundaries & Dash Normalization)
-  function isBlacklisted(text, blacklistStr) {
-    if (!text || !blacklistStr) return false;
+  // Negative Keywords Blacklist (Flexible separators, plurals for >=5 chars, strict word boundaries)
+  function findBlacklistedKeyword(text, blacklistStr) {
+    if (!text || !blacklistStr) return null;
     const normalized = normalizeText(text).toLowerCase();
 
-    const tokens = blacklistStr
-      .split(/[,;]/)
-      .map(t => t.trim().toLowerCase())
+    const tokens = String(blacklistStr)
+      .split(/[,;\n]/)
+      .map(t => normalizeText(t).toLowerCase())
       .filter(t => t.length > 0);
 
-    return tokens.some(token => {
+    for (const token of tokens) {
       let regex;
       if (token === 'intern') {
         regex = /\b(?:intern|interns|internship|internships)\b/i;
       } else {
-        regex = new RegExp(`\\b${escapeRegex(token)}\\b`, 'i');
+        const words = token.split(/[\s\-/]+/).filter(Boolean);
+        if (words.length === 0) continue;
+        const body = words.map(w => escapeRegex(w)).join('[\\s\\-/]+');
+        const allowPlural = token.length >= 5 && !/(?:s|ed|ing)$/i.test(token) ? 's?' : '';
+        regex = new RegExp(`(?:^|[^a-z0-9])${body}${allowPlural}(?=$|[^a-z0-9])`, 'i');
       }
-      return regex.test(normalized);
-    });
+      if (regex.test(normalized)) {
+        return token;
+      }
+    }
+    return null;
+  }
+
+  function isBlacklisted(text, blacklistStr) {
+    return Boolean(findBlacklistedKeyword(text, blacklistStr));
   }
 
   // Blocked Companies / Consultancies Filter
@@ -530,6 +541,7 @@
     extractRecruiterContact,
     isAiGigSpam,
     checkTitleRelevance,
+    findBlacklistedKeyword,
     isBlacklisted,
     isCompanyBlocked,
     checkLocationMatch,

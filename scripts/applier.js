@@ -532,12 +532,12 @@
     }
     if (jobId) await persistProcessedJobId(jobId);
 
-    // Extract Card Attributes
+    // Extract Card Attributes (prefer full `title` attribute when visible text is truncated with `...`)
     const titleEl = card.querySelector('a.title, [class*="title"], h2.title');
-    const title = (titleEl?.textContent || '').trim();
+    const title = (titleEl?.getAttribute?.('title') || titleEl?.textContent || '').trim();
 
     const compEl = card.querySelector('a.comp-name, .subTitle, [class*="comp-name"], .companyInfo a');
-    const company = (compEl?.textContent || '').trim();
+    const company = (compEl?.getAttribute?.('title') || compEl?.textContent || '').trim();
 
     const expEl = card.querySelector('.exp-wrap span.exp, li.experience span, .expwdth, span[class*="exp"], span.ni-job-tuple-icon-experience');
     const expText = (expEl?.textContent || '').trim();
@@ -549,7 +549,7 @@
     const location = (locEl?.textContent || '').trim();
 
     const descEl = card.querySelector('.job-desc, div[class*="job-desc"], ul.tags-gt');
-    const cardDesc = (descEl?.textContent || '').trim();
+    const cardDesc = (descEl?.getAttribute?.('title') || descEl?.textContent || '').trim();
 
     const postDayEl = card.querySelector('.job-post-day, [class*="job-post-day"]');
     const postDayText = (postDayEl?.textContent || '').trim();
@@ -649,8 +649,11 @@
 
     // 5. Negative Keywords Blacklist
     if (settings.blacklistKeywords && window.NaukriMatcher) {
-      if (window.NaukriMatcher.isBlacklisted(fullSnippet, settings.blacklistKeywords)) {
-        log(`⏭️ Skipped (Blacklisted Keyword in job text): "${title}"`, 'warning');
+      const matchedBadKw = window.NaukriMatcher.findBlacklistedKeyword
+        ? window.NaukriMatcher.findBlacklistedKeyword(fullSnippet, settings.blacklistKeywords)
+        : (window.NaukriMatcher.isBlacklisted(fullSnippet, settings.blacklistKeywords) ? 'blacklist' : null);
+      if (matchedBadKw) {
+        log(`⏭️ Skipped (Negative Keyword "${matchedBadKw}" in job text): "${title}"`, 'warning');
         await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'blacklist' } });
         card.style.border = originalBorder;
         return 'skipped';
@@ -1248,6 +1251,40 @@
           keepTabOpen: Boolean(keepTabOpen),
           job: { title, company, url: jobUrl, contactInfo }
         }).catch(() => {});
+      }
+    }
+
+    // Re-check full untruncated title & JD description against Negative Keywords / Spam / Company blacklist on auto child tabs
+    if (!isManual && window.NaukriMatcher) {
+      const fullDescEl = document.querySelector('.styles_JDC__dang-inner-html__h0K4t, [class*="job-desc" i], section[class*="description" i], [class*="jd-description" i]');
+      const fullJdText = (fullDescEl?.textContent || '').trim();
+      const detailCheckText = `${title}\n${company}\n${fullJdText}`;
+
+      if (settings.blacklistKeywords) {
+        const detailBadKw = window.NaukriMatcher.findBlacklistedKeyword
+          ? window.NaukriMatcher.findBlacklistedKeyword(detailCheckText, settings.blacklistKeywords)
+          : (window.NaukriMatcher.isBlacklisted(detailCheckText, settings.blacklistKeywords) ? 'blacklist' : null);
+        if (detailBadKw) {
+          log(`⏭️ Skipped on details page (Negative Keyword "${detailBadKw}"): "${title}" at "${company}"`, 'warning');
+          setBtnUi(`⏭️ Skipped (${detailBadKw})`, '#64748b', false);
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'blacklist' } });
+          return finishDetail('skipped', 'blacklist', false);
+        }
+      }
+
+      if (settings.blockedCompanies && window.NaukriMatcher.isCompanyBlocked(company, settings.blockedCompanies)) {
+        log(`⏭️ Skipped on details page (Blocked Company): "${company}"`, 'warning');
+        await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'company' } });
+        return finishDetail('skipped', 'company', false);
+      }
+
+      if (settings.blockAiSpam !== false && fullJdText) {
+        const spamRes = window.NaukriMatcher.isAiGigSpam(title, company, fullJdText);
+        if (spamRes.isSpam) {
+          log(`⏭️ Skipped on details page (AI/Gig Spam: ${spamRes.reason}): "${title}"`, 'warning');
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'ai_spam' } });
+          return finishDetail('skipped', 'ai_spam', false);
+        }
       }
     }
 

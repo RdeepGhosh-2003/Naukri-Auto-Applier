@@ -419,7 +419,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // SAVE RULES & PROFILE
   // ===========================================================================
   async function saveRulesFromInputs() {
-    const data = await chrome.storage.local.get(['userProfile']);
+    const data = await chrome.storage.local.get(['userProfile', 'autoApplySession']);
     const prof = data.userProfile || userProfile || {};
     prof.autoApplierSettings = prof.autoApplierSettings || {};
 
@@ -444,7 +444,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     prof.work.targetRole = prof.work.targetRole || {};
     prof.work.targetRole.targetResumeName = ruleTargetResume.value.trim();
 
-    await chrome.storage.local.set({ userProfile: prof });
+    const toStore = { userProfile: prof };
+    if (data.autoApplySession && data.autoApplySession.isRunning) {
+      data.autoApplySession.settings = {
+        ...(data.autoApplySession.settings || {}),
+        ...prof.autoApplierSettings
+      };
+      toStore.autoApplySession = data.autoApplySession;
+    }
+
+    await chrome.storage.local.set(toStore);
     userProfile = prof;
   }
 
