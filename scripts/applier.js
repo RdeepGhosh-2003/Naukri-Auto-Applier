@@ -1032,18 +1032,29 @@
     const candidateLinks = scopedCandidates.length > 0 ? [...scopedCandidates, ...fallbackCandidates] : fallbackCandidates;
     let nextBtn = candidateLinks.find(isValidNextButton);
 
+    // Wait briefly if Naukri's pagination shimmer is currently loading before falling back
+    const shimmerCheckStart = Date.now();
+    while (!nextBtn && Date.now() - shimmerCheckStart < 3000) {
+      const shimmer = document.querySelector('[class*="pagination-shimmer" i], [class*="loadMore-shimmer" i]');
+      if (!shimmer && document.querySelector('#lastCompMark, [class*="pagination" i]')) break;
+      await sleep(300);
+      const retryContainer = document.querySelector('#lastCompMark, .pagination, [class*="pagination" i], [class*="pages" i]');
+      const retryScoped = retryContainer ? Array.from(retryContainer.querySelectorAll('a, button, .pagination-next')) : [];
+      nextBtn = retryScoped.find(isValidNextButton) || candidateLinks.find(isValidNextButton);
+    }
+
     // Fallback: Check numeric pagination for current page + 1
     if (!nextBtn) {
       const curPageMatch = window.location.pathname.match(/-(\d+)$/) || window.location.href.match(/page=(\d+)/);
       const curPage = curPageMatch ? parseInt(curPageMatch[1], 10) : 1;
       const targetPage = curPage + 1;
-      const numLinks = Array.from(document.querySelectorAll('.pagination a, [class*="pagination"] a, [class*="pages"] a'));
+      const numLinks = Array.from(document.querySelectorAll('#lastCompMark a, .pagination a, [class*="pagination" i] a, [class*="pages" i] a'));
       nextBtn = numLinks.find(el => {
         if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true' || el.classList.contains('disabled')) return false;
         const t = (el.textContent || '').trim();
         const h = el.getAttribute('href') || '';
         if (h.includes('undefined')) return false;
-        return t === String(targetPage) || h.endsWith(`-${targetPage}`) || h.includes(`page=${targetPage}`);
+        return t === String(targetPage) || h.includes(`-${targetPage}?`) || h.endsWith(`-${targetPage}`) || h.includes(`page=${targetPage}`);
       });
     }
 
@@ -1057,23 +1068,30 @@
       // Trigger SPA click first so Naukri keeps active filter state & query params
       window.NaukriFormFiller?.triggerHumanClick(nextBtn);
 
-      // Poll up to 5 seconds for SPA URL or first card DOM transition
-      let transitioned = false;
+      // Poll up to 8 seconds for ACTUAL first card DOM change (URL updates before API fetch completes in Next.js)
+      let cardsChanged = false;
       const navStart = Date.now();
-      while (Date.now() - navStart < 5000) {
+      while (Date.now() - navStart < 8000) {
         await sleep(400);
         const curCards = document.querySelectorAll('.srp-jobtuple-wrapper, article.jobTuple, div.cust-job-tuple, div[data-job-id]');
         const firstCardNow = curCards.length > 0 ? extractJobId(curCards[0]) : null;
-        if (window.location.href !== urlBefore || (firstCardNow && firstCardNow !== firstCardIdBefore)) {
-          transitioned = true;
+        if (firstCardNow && firstCardNow !== firstCardIdBefore) {
+          cardsChanged = true;
           break;
         }
       }
 
-      if (transitioned) {
-        await sleep(1200);
+      if (cardsChanged) {
+        await sleep(800);
         isRunning = false;
         runCrawlSession();
+      } else if (window.location.href !== urlBefore) {
+        // URL updated via SPA but new cards were still slow/empty — wait slightly more or reload target URL with params
+        let targetReloadUrl = window.location.href;
+        if (currentSearch && !targetReloadUrl.includes('?')) {
+          targetReloadUrl += currentSearch;
+        }
+        window.location.href = targetReloadUrl;
       } else if (rawHref && !rawHref.startsWith('javascript:') && !rawHref.startsWith('#')) {
         // Fallback URL navigation: preserve ?jobAge=...&experience=... query params
         let fullNextUrl = rawHref;

@@ -350,6 +350,7 @@ async function handleQueryResultsFinished(senderTabId = null) {
   const nextIndex = (session.currentQueryIndex || 0) + 1;
 
   if (nextIndex < queue.length) {
+    const finishedRole = queue[session.currentQueryIndex || 0] || `Role #${nextIndex}`;
     session.currentQueryIndex = nextIndex;
     const nextQuery = queue[nextIndex];
     if (!nextQuery) {
@@ -365,7 +366,7 @@ async function handleQueryResultsFinished(senderTabId = null) {
     );
 
     await chrome.storage.local.set({ autoApplySession: session });
-    await appendSessionLog(`🔄 Finished role #${nextIndex}. Advancing search queue to: "${nextQuery}"...`, 'info');
+    await appendSessionLog(`🔄 Finished role #${nextIndex} ("${finishedRole}"). Advancing search queue to "${nextQuery}"...`, 'info');
 
     if (session.tabId) {
       await chrome.tabs.update(session.tabId, { url: nextUrl, active: true });
