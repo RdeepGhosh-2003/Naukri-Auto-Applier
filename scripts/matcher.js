@@ -230,28 +230,81 @@
   }
 
   const SHORT_ROLE_TOKENS = new Set(['qa', 'ui', 'ux', 'hr', 'ai', 'ml', 'bi', 'it', 'ca', 'cs']);
+  const GENERIC_TITLE_MODIFIERS = new Set([
+    'junior', 'jr', 'senior', 'sr', 'lead', 'principal', 'associate', 'assistant',
+    'trainee', 'fresher', 'entry', 'level', 'executive', 'officer', 'manager',
+    'specialist', 'coordinator', 'consultant', 'staff', 'operator', 'representative',
+    'jobs', 'job', 'role', 'opening', 'openings', 'hiring', 'intern', 'internship'
+  ]);
+  const NON_IT_ENG_RE = /\b(landscape|civil|structural|mechanical|electrical|hvac|piping|estimation|cad\s*drafting|drafting|industrial|chemical|marine|textile|biomedical|embedded|pcb|hardware)\b/i;
 
   function checkSingleRoleTitleRelevance(title, singleRole) {
     const target = singleRole.toLowerCase().trim();
     if (!target) return true;
 
-    // Role family: Analyst / Analytics / BI / MIS
+    // 1. Role family: Analyst / Analytics / BI / MIS
     if (/\b(analyst|analytics|mis|bi|business intelligence)\b/i.test(target)) {
-      return /\b(analyst|analytics|analysis|bi|business intelligence|reporting|insights|mis|data scien\w*)\b/i.test(title);
+      if (/\b(hplc|gc-ms|wet\s*lab|qc\s*chemist|lab\s*chemist|microbiology)\b/i.test(title) && !/\b(hplc|chemist|lab|microbiology)\b/i.test(target)) {
+        return false;
+      }
+      if (/\b(analyst|analytics|analysis|bi|business intelligence|mis|data scien\w*)\b/i.test(title)) {
+        return true;
+      }
+      return /\b(reporting\s*(?:&|and)\s*insights|(?:data|business|mis|bi|financial|product)\s+(?:reporting|insights)|(?:reporting|insights)\s+(?:analyst|associate|specialist|executive|lead|manager))\b/i.test(title);
     }
 
-    // Role family: Software / Developer / Engineer
-    if (/\b(developer|engineer|software|programmer|sde|frontend|backend|fullstack|full\s*stack)\b/i.test(target)) {
-      return /\b(developer|engineer|software|programmer|sde|frontend|backend|fullstack|full\s*stack|web|devops|architect)\b/i.test(title);
+    // 2. Role family: QA / Testing
+    if (/\b(qa|tester|testing|quality assurance|sdet)\b/i.test(target)) {
+      return /\b(qa|tester|testing|test engineer|quality assurance|sdet|automation\s+(?:engineer|qa|tester))\b/i.test(title);
     }
 
-    // Generic token overlap keeping valid 2-letter role acronyms (QA, UI, UX, HR, etc.)
-    const tokens = target
+    // 3. Role family: Software / Developer / Engineer / Architect / DevOps
+    if (/\b(developer|engineer|software|programmer|sde|frontend|backend|fullstack|full\s*stack|architect|devops)\b/i.test(target)) {
+      if (!NON_IT_ENG_RE.test(target) && NON_IT_ENG_RE.test(title)) {
+        return false;
+      }
+
+      const roleWordRe = /\b(developer|engineer|software|programmer|sde|frontend|backend|fullstack|full\s*stack|web|devops|architect)\b/i;
+      if (!roleWordRe.test(title)) {
+        return false;
+      }
+
+      const genericDevWords = new Set(['developer', 'engineer', 'software', 'programmer', 'sde', 'architect']);
+      const specTokens = target
+        .split(/[\s/+-]+/)
+        .map(t => t.replace(/[^a-z0-9]/g, ''))
+        .filter(t => (t.length > 2 || SHORT_ROLE_TOKENS.has(t)) && !STOPWORDS.has(t) && !GENERIC_TITLE_MODIFIERS.has(t) && !genericDevWords.has(t));
+
+      if (specTokens.length === 0) {
+        return true;
+      }
+
+      if (specTokens.some(t => ['data', 'etl', 'bi', 'sql', 'database', 'analytics', 'powerbi', 'tableau'].includes(t))) {
+        return /\b(data|etl|bi|sql|database|analytics|warehouse|pipeline|snowflake|spark|hadoop|tableau|power\s*bi|python)\b/i.test(title);
+      }
+
+      return specTokens.some(t => new RegExp(`\\b${escapeRegex(t)}\\b`, 'i').test(title));
+    }
+
+    // 4. Data Science family (avoid bare "data" matching "Data Entry Executive")
+    if (/\bdata\s*scien\w*\b/i.test(target)) {
+      return /\b(data\s*scien\w*|machine\s*learning|ml\s*engineer|ai\s*\/?\s*ml|analytics)\b/i.test(title);
+    }
+
+    // 5. Generic token overlap keeping valid 2-letter role acronyms, ignoring generic modifiers when domain words exist
+    const allTokens = target
       .split(/[\s/+-]+/)
       .map(t => t.replace(/[^a-z0-9]/g, ''))
       .filter(t => (t.length > 2 || SHORT_ROLE_TOKENS.has(t)) && !STOPWORDS.has(t));
-    if (tokens.length === 0) return true;
-    return tokens.some(t => new RegExp(`\\b${escapeRegex(t)}\\b`, 'i').test(title));
+    if (allTokens.length === 0) return true;
+
+    const coreTokens = allTokens.filter(t => !GENERIC_TITLE_MODIFIERS.has(t));
+    const tokens = coreTokens.length > 0 ? coreTokens : allTokens;
+
+    if (tokens.length >= 2) {
+      return tokens.every(t => new RegExp(`\\b${escapeRegex(t)}\\b`, 'i').test(title));
+    }
+    return new RegExp(`\\b${escapeRegex(tokens[0])}\\b`, 'i').test(title);
   }
 
   // Strict Job Title Relevance Filter (supports comma/semicolon multi-role queues)
@@ -281,6 +334,12 @@
       let regex;
       if (token === 'intern') {
         regex = /\b(?:intern|interns|internship|internships)\b/i;
+      } else if (token === 'teaching') {
+        regex = /\b(?:teaching|teacher|teachers)\b/i;
+      } else if (token === 'faculty') {
+        regex = /\b(?:faculty|faculties)\b/i;
+      } else if (token === 'telecaller') {
+        regex = /\b(?:telecaller|telecallers|telecalling)\b/i;
       } else {
         const words = token.split(/[\s\-/]+/).filter(Boolean);
         if (words.length === 0) continue;

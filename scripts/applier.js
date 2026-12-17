@@ -1254,11 +1254,31 @@
       }
     }
 
-    // Re-check full untruncated title & JD description against Negative Keywords / Spam / Company blacklist on auto child tabs
+    try {
+    // Re-check full untruncated title & JD description against Negative Keywords / Spam / Title / Company blacklist on auto child tabs
     if (!isManual && window.NaukriMatcher) {
       const fullDescEl = document.querySelector('.styles_JDC__dang-inner-html__h0K4t, [class*="job-desc" i], section[class*="description" i], [class*="jd-description" i]');
       const fullJdText = (fullDescEl?.textContent || '').trim();
       const detailCheckText = `${title}\n${company}\n${fullJdText}`;
+
+      if (settings.blockAiSpam !== false) {
+        const spamRes = window.NaukriMatcher.isAiGigSpam(title, company, fullJdText);
+        if (spamRes.isSpam) {
+          log(`⏭️ Skipped on details page (AI/Gig Spam: ${spamRes.reason}): "${title}"`, 'warning');
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'ai_spam' } });
+          return finishDetail('skipped', 'ai_spam', false);
+        }
+      }
+
+      if (settings.matchTitleRelevance !== false && settings.targetJobQuery) {
+        const isTitleOk = window.NaukriMatcher.checkTitleRelevance(title, settings.targetJobQuery);
+        if (!isTitleOk) {
+          log(`⏭️ Skipped on details page (Title Irrelevant): "${title}" for "${settings.targetJobQuery}"`, 'warning');
+          setBtnUi('⏭️ Skipped (Title Irrelevant)', '#64748b', false);
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'title_relevance' } });
+          return finishDetail('skipped', 'title_relevance', false);
+        }
+      }
 
       if (settings.blacklistKeywords) {
         const detailBadKw = window.NaukriMatcher.findBlacklistedKeyword
@@ -1276,15 +1296,6 @@
         log(`⏭️ Skipped on details page (Blocked Company): "${company}"`, 'warning');
         await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'company' } });
         return finishDetail('skipped', 'company', false);
-      }
-
-      if (settings.blockAiSpam !== false && fullJdText) {
-        const spamRes = window.NaukriMatcher.isAiGigSpam(title, company, fullJdText);
-        if (spamRes.isSpam) {
-          log(`⏭️ Skipped on details page (AI/Gig Spam: ${spamRes.reason}): "${title}"`, 'warning');
-          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'ai_spam' } });
-          return finishDetail('skipped', 'ai_spam', false);
-        }
       }
     }
 
@@ -1576,6 +1587,11 @@
       }
       return finishDetail('saved', failReason, shouldOpenManualTab /* keepTabOpen */);
     }
+    } catch (detailErr) {
+      console.error('[Applier] Detail page error:', detailErr);
+      log(`⚠️ Detail page error on "${title}": ${detailErr?.message || detailErr}`, 'warning');
+      return finishDetail('saved', 'detail_error', false);
+    }
   }
 
   // Watch a kept-open manual-details tab for inline submission (#already-applied / confirmation toast)
@@ -1754,21 +1770,6 @@
       return;
     }
 
-    // Check if company site
-    const applyBtnCandidate = document.getElementById('apply-button') || document.querySelector('button.apply-button, [class*="apply-button"]');
-    const btnTxt = (applyBtnCandidate?.textContent || '').toLowerCase().trim();
-    const isCompanySite = btnTxt.includes('company site') || btnTxt.includes('employer website') || btnTxt.includes('apply on company');
-
-    if (isCompanySite) {
-      renderDetailFloatingWidget({ state: 'company_site' });
-      const companyUrl = applyBtnCandidate?.href || (applyBtnCandidate?.closest('a') ? applyBtnCandidate.closest('a').href : jobUrl);
-      await sendRuntimeMessage({
-        action: 'SAVE_JOB',
-        job: { title, company, url: companyUrl, reason: 'External Company Site', contactInfo }
-      });
-      return;
-    }
-
     // Evaluate Filter Rules via NaukriMatcher (ALWAYS checked for manually-opened standalone tabs)
     let mismatchReason = null;
 
@@ -1827,6 +1828,21 @@
           renderDetailFloatingWidget({ state: 'auto_applying' });
           handleAutoApplyOnDetailPage(true);
         }
+      });
+      return;
+    }
+
+    // Check if company site (only auto-save after passing filters)
+    const applyBtnCandidate = document.getElementById('apply-button') || document.querySelector('button.apply-button, [class*="apply-button"]');
+    const btnTxt = (applyBtnCandidate?.textContent || '').toLowerCase().trim();
+    const isCompanySite = btnTxt.includes('company site') || btnTxt.includes('employer website') || btnTxt.includes('apply on company');
+
+    if (isCompanySite) {
+      renderDetailFloatingWidget({ state: 'company_site' });
+      const companyUrl = applyBtnCandidate?.href || (applyBtnCandidate?.closest('a') ? applyBtnCandidate.closest('a').href : jobUrl);
+      await sendRuntimeMessage({
+        action: 'SAVE_JOB',
+        job: { title, company, url: companyUrl, reason: 'External Company Site', contactInfo }
       });
       return;
     }

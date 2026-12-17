@@ -263,6 +263,10 @@ async function handleStartAutoApply(settings) {
     ? 'All time'
     : (settings.jobFreshness ? `Last ${settings.jobFreshness} day(s)` : 'Last 1 day');
   await appendSessionLog(`🚀 Auto-Apply session started for query: "${initialQuery}" in "${settings.targetLocation || 'All India'}" (${freshnessLabel})`, 'info');
+  await appendSessionLog(
+    `🛡️ Active Rules: TitleFilter=${settings.matchTitleRelevance !== false ? 'ON' : 'OFF ⚠️'}, SpamBlock=${settings.blockAiSpam !== false ? 'ON' : 'OFF ⚠️'}, StrictCity=${settings.strictLocation ? 'ON' : 'OFF'}, MaxExp=${settings.userYearsExp ?? 1}y`,
+    settings.matchTitleRelevance === false || settings.blockAiSpam === false ? 'warning' : 'info'
+  );
 
   chrome.action.setBadgeText({ text: '0' });
   chrome.action.setBadgeBackgroundColor({ color: '#2563eb' });
@@ -587,10 +591,19 @@ async function handleApplyJobInTab(job, senderTabId, settings = {}) {
 
       await appendSessionLog(`🌐 Opening listing in detail tab: "${job.title}" at "${job.company}" to click Apply...`, 'info');
 
-      // Create child tab in background right next to search tab (active: false avoids interrupting user's current tab)
+      // Create child tab in background right next to search tab (retry without openerTabId if Chrome rejects cross-window opener)
+      let childTab = null;
       const createOpts = { url: targetUrl, active: false };
       if (senderTabId) createOpts.openerTabId = senderTabId;
-      const childTab = await chrome.tabs.create(createOpts);
+      try {
+        childTab = await chrome.tabs.create(createOpts);
+      } catch (openErr) {
+        if (createOpts.openerTabId !== undefined) {
+          childTab = await chrome.tabs.create({ url: targetUrl, active: false });
+        } else {
+          throw openErr;
+        }
+      }
 
       // 90-second timeout so multi-step questionnaires and slow pages do not stall the crawler
       const timeoutId = setTimeout(async () => {
@@ -635,8 +648,9 @@ async function handleApplyJobInTab(job, senderTabId, settings = {}) {
       });
     } catch (err) {
       console.error('[Background] Failed to launch detail apply tab:', err);
-      await handleSaveJob({ ...job, reason: 'Failed to open detail tab' });
-      resolve({ status: 'saved', reason: err.message });
+      await appendSessionLog(`⚠️ Could not open detail tab for "${job.title}": ${err?.message || err}`, 'warning');
+      await updateSessionStats({ skipped: 1, reason: 'unrecognized' });
+      resolve({ status: 'skipped', reason: 'tab_create_failed' });
     }
   });
 }
