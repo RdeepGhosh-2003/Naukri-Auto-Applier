@@ -468,7 +468,8 @@
         if (window.NaukriMatcher?.normalizeNoticePeriod) {
           const normNotice = window.NaukriMatcher.normalizeNoticePeriod(userNotice);
           if (normNotice) {
-            const normMatch = choices.find(c => window.NaukriMatcher.normalizeNoticePeriod(c.lower) === normNotice);
+            const normMatch = choices.find(c => window.NaukriMatcher.normalizeNoticePeriod(c.lower) === normNotice) ||
+              (normNotice === 'immediate' ? choices.find(c => window.NaukriMatcher.normalizeNoticePeriod(c.lower) === '15days') : null);
             if (normMatch) return normMatch;
           }
         }
@@ -486,19 +487,40 @@
       }
     }
 
-    // C. Willingness to Relocate (from profile)
+    // C. Willingness to Relocate (from profile or screening bank)
     if (qLower.includes('relocate') || qLower.includes('relocation')) {
-      if (profile.work?.targetRole?.willingToRelocate === true) {
+      const relocateScreening = profile.screening && window.NaukriMatcher?.findScreeningAnswer('relocate', profile.screening);
+      const relocateYes = profile.work?.targetRole?.willingToRelocate === true ||
+        (relocateScreening && /^yes$/i.test(String(relocateScreening.answer).trim()));
+      if (relocateYes) {
         const yesMatch = choices.find(c => c.lower === 'yes' || c.lower.startsWith('yes'));
         if (yesMatch) return yesMatch;
       }
     }
 
-    // D. Total Years of Experience (ONLY if question specifically asks for total/overall experience, NOT a specific skill!)
+    // C2. Immediate Joiner / Serving Notice
+    if (qLower.includes('immediate joiner') || qLower.includes('join immediately') || qLower.includes('available immediately')) {
+      const userNotice = (profile.work?.targetRole?.noticePeriod || '').toLowerCase().trim();
+      const normNotice = window.NaukriMatcher?.normalizeNoticePeriod?.(userNotice);
+      const targetWord = normNotice === 'immediate' ? 'yes' : 'no';
+      const match = choices.find(c => c.lower === targetWord || c.lower.startsWith(targetWord));
+      if (match) return match;
+    }
+
+    // C3. Gender
+    if (qLower.includes('gender')) {
+      const userGender = (profile.personal?.gender || '').toLowerCase().trim();
+      if (userGender) {
+        const match = choices.find(c => c.lower === userGender || c.lower.includes(userGender));
+        if (match) return match;
+      }
+    }
+
+    // D. Total/Relevant Years of Experience (ONLY if NOT asking about a specific skill!)
     const isSkillExp = window.NaukriMatcher?.isSkillSpecificExperienceQuestion
       ? window.NaukriMatcher.isSkillSpecificExperienceQuestion(qLower)
       : false;
-    if ((qLower.includes('total experience') || qLower.includes('total exp') || qLower.includes('overall experience') || qLower.includes('total years of experience')) && !isSkillExp) {
+    if ((qLower.includes('total experience') || qLower.includes('total exp') || qLower.includes('overall experience') || qLower.includes('total years of experience') || qLower.includes('relevant experience') || qLower.includes('relevant work experience') || qLower.includes('work experience') || qLower.includes('years of experience')) && !isSkillExp) {
       const rawExp = profile.work?.currentRole?.yearsExperience !== undefined
         ? profile.work.currentRole.yearsExperience
         : profile.autoApplierSettings?.userYearsExp;
@@ -770,15 +792,34 @@
       if (heading) qText = (heading.textContent || '').toLowerCase().trim();
     }
 
-    const choices = extractChoicesFromScope(container);
-    if (choices.length > 0) {
-      if (!choices.some(c => c.isChecked)) {
+    // Prefer the latest interactive choice group (avoids historical answered chatbot options masking a new question)
+    const activeChoiceContainers = Array.from(container.querySelectorAll(
+      '[class*="options" i], [class*="radio" i], [class*="checkbox" i], [class*="chip-group" i], [class*="chips" i], [role="radiogroup"], [role="listbox"]'
+    )).filter(g => isElementVisible(g) && !g.closest('[class*="user-msg" i], [class*="userMsg" i]'));
+
+    let handledActiveGroup = false;
+    for (let idx = activeChoiceContainers.length - 1; idx >= 0; idx--) {
+      const grpChoices = extractChoicesFromScope(activeChoiceContainers[idx]);
+      if (grpChoices.length > 0) {
+        handledActiveGroup = true;
+        if (!grpChoices.some(c => c.isChecked)) {
+          const bestChoice = evaluateBestChoice(qText, grpChoices, profile);
+          if (bestChoice && selectChoiceOption(bestChoice)) {
+            filled++;
+            return filled;
+          }
+        }
+        break;
+      }
+    }
+
+    if (!handledActiveGroup) {
+      const choices = extractChoicesFromScope(container);
+      if (choices.length > 0 && !choices.some(c => c.isChecked)) {
         const bestChoice = evaluateBestChoice(qText, choices, profile);
         if (bestChoice && selectChoiceOption(bestChoice)) {
           filled++;
         }
-      } else {
-        filled++;
       }
     }
 
@@ -888,7 +929,7 @@
       }
     }
 
-    // Rule 2: Total Years of Experience (ONLY if question asks for total/overall experience, not a specific tool!)
+    // Rule 2: Total/Relevant Years of Experience (ONLY if question asks for total/overall/relevant work experience, not a specific tool!)
     const isSkillExp = window.NaukriMatcher?.isSkillSpecificExperienceQuestion
       ? window.NaukriMatcher.isSkillSpecificExperienceQuestion(qText)
       : false;
@@ -896,7 +937,11 @@
       qText.includes('total experience') ||
       qText.includes('total exp') ||
       qText.includes('overall experience') ||
-      qText.includes('total years of experience')
+      qText.includes('total years of experience') ||
+      qText.includes('relevant experience') ||
+      qText.includes('relevant work experience') ||
+      qText.includes('work experience') ||
+      qText.includes('years of experience')
     ) && !isSkillExp) {
       const totalExp = profile.work?.currentRole?.yearsExperience !== undefined
         ? profile.work.currentRole.yearsExperience
@@ -1217,20 +1262,24 @@
         else if (label.includes('candidate name') || label.includes('full name') || label.includes('your name') || label === 'name') valToSet = profile.personal?.fullName;
         else if (label.includes('email')) valToSet = profile.personal?.email;
         else if (label.includes('phone') || label.includes('mobile') || label.includes('contact')) valToSet = profile.personal?.phone;
+        else if (label.includes('linkedin')) valToSet = profile.personal?.linkedin;
+        else if (label.includes('github')) valToSet = profile.personal?.github;
+        else if (label.includes('gender')) valToSet = profile.personal?.gender;
         else if (label.includes('city') || label.includes('location')) valToSet = profile.personal?.city;
 
         // Work & Experience Details
         else if (label.includes('current title') || label.includes('designation') || label.includes('current role')) valToSet = profile.work?.currentRole?.jobTitle;
         else if (label.includes('company') || label.includes('employer') || label.includes('organization')) valToSet = profile.work?.currentRole?.company;
-        else if ((label.includes('total exp') || label.includes('overall exp') || label.includes('years of exp') || label === 'experience') && !(window.NaukriMatcher?.isSkillSpecificExperienceQuestion?.(label))) {
+        else if ((label.includes('total exp') || label.includes('overall exp') || label.includes('relevant exp') || label.includes('work exp') || label.includes('years of exp') || label === 'experience') && !(window.NaukriMatcher?.isSkillSpecificExperienceQuestion?.(label))) {
           valToSet = profile.work?.currentRole?.yearsExperience;
         }
-        else if (label.includes('current ctc') || label.includes('current salary') || label.includes('fixed ctc')) valToSet = profile.work?.currentRole?.currentSalary;
-        else if (label.includes('expected ctc') || label.includes('expected salary')) valToSet = profile.work?.targetRole?.expectedSalary;
+        else if (label.includes('current ctc') || label.includes('current salary') || label.includes('fixed ctc') || label.includes('present salary') || label.includes('current annual') || label.includes('fixed annual') || label.includes('last drawn')) valToSet = profile.work?.currentRole?.currentSalary;
+        else if (label.includes('expected ctc') || label.includes('expected salary') || label.includes('expected annual') || label.includes('desired salary') || label.includes('expected compensation')) valToSet = profile.work?.targetRole?.expectedSalary;
         else if (label.includes('notice period') || label.includes('availability')) valToSet = profile.work?.targetRole?.noticePeriod;
 
         // Education Details
         else if (label.includes('degree') || label.includes('qualification')) valToSet = profile.education?.degree;
+        else if (label.includes('major') || label.includes('specialization') || label.includes('branch') || label.includes('stream')) valToSet = profile.education?.major;
         else if (label.includes('university') || label.includes('college') || label.includes('institute')) valToSet = profile.education?.university;
         else if (label.includes('graduation') || label.includes('passing year')) valToSet = profile.education?.graduationYear;
       }
@@ -1361,11 +1410,15 @@
 
     // 6. Check chatbot active state ONLY if there is an unanswered bot question and no reply/selected choice
     if (botState.chatInput && !botState.awaitingBotResponse && botState.latestBotQuestion) {
-      const chatInputVal = (botState.chatInput.value || botState.chatInput.textContent || '').trim();
-      const containerChoices = extractChoicesFromScope(container);
-      const hasSelectedChoice = containerChoices.some(c => c.isChecked);
-      if (chatInputVal === '' && !hasSelectedChoice) {
-        return true;
+      const qLower = botState.latestBotQuestion;
+      const isClosingPrompt = /\b(thank\s*you|thanks|all\s*set|click\s*(?:on\s*)?(?:submit|apply|save)|ready\s*to\s*submit|application\s*is\s*ready)\b/i.test(qLower);
+      if (!isClosingPrompt) {
+        const chatInputVal = (botState.chatInput.value || botState.chatInput.textContent || '').trim();
+        const containerChoices = extractChoicesFromScope(container);
+        const hasSelectedChoice = containerChoices.some(c => c.isChecked);
+        if (chatInputVal === '' && !hasSelectedChoice) {
+          return true;
+        }
       }
     } else if (!botState.chatInput) {
       const customChoiceGroups = Array.from(container.querySelectorAll('[class*="chip-group" i], [class*="chips" i], [class*="options" i], [role="listbox"]')).filter(isElementVisible);

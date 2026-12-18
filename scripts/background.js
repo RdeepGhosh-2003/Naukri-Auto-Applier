@@ -182,9 +182,27 @@ function buildNaukriSearchUrl(query, location, experience, freshness) {
 
   // Create clean URL slugs
   const slugQ = cleanQ.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'data-analyst';
-  let slugLoc = cleanLoc.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
-  if (slugLoc === 'all-india') {
+  // Strip Indian state/country tokens so "Bengaluru, Karnataka" produces valid "jobs-in-bengaluru"
+  const stateNames = new Set([
+    'karnataka', 'maharashtra', 'telangana', 'tamil nadu', 'uttar pradesh',
+    'haryana', 'west bengal', 'gujarat', 'rajasthan', 'kerala', 'punjab',
+    'madhya pradesh', 'andhra pradesh', 'odisha', 'bihar', 'jharkhand',
+    'assam', 'chhattisgarh', 'uttarakhand', 'himachal pradesh', 'goa', 'india', 'all india'
+  ]);
+  const locParts = cleanLoc
+    .split(/[,;]/)
+    .map(p => p.trim())
+    .filter(p => p && !stateNames.has(p.toLowerCase()));
+
+  let slugLoc = '';
+  let multiLocations = null;
+  if (locParts.length === 1) {
+    slugLoc = locParts[0].toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    if (slugLoc === 'bangalore') slugLoc = 'bengaluru';
+  } else if (locParts.length > 1) {
+    multiLocations = locParts.join(', ');
+  } else if (/all\s*india|^india$/i.test(cleanLoc)) {
     slugLoc = 'india';
   }
 
@@ -196,6 +214,9 @@ function buildNaukriSearchUrl(query, location, experience, freshness) {
   }
 
   const params = new URLSearchParams();
+  if (multiLocations) {
+    params.set('location', multiLocations);
+  }
 
   // Freshness (Job Age): '1' (24h), '3', '7', '15', '30' or 'all'
   const cleanFreshness = freshness !== undefined && freshness !== null ? String(freshness).trim() : '1';
@@ -217,7 +238,12 @@ function buildNaukriSearchUrl(query, location, experience, freshness) {
 async function handleStartAutoApply(settings) {
   await reconcileAnalyticsHistory();
 
-  const queryQueue = (settings.targetJobQuery || 'Data Analyst')
+  const normalizedSettings = {
+    ...(settings || {}),
+    targetJobQuery: (settings?.targetJobQuery || '').trim() || 'Data Analyst, MIS Analyst, BI Analyst'
+  };
+
+  const queryQueue = normalizedSettings.targetJobQuery
     .split(/[,;]/)
     .map(q => q.trim())
     .filter(q => q.length > 0);
@@ -225,16 +251,16 @@ async function handleStartAutoApply(settings) {
   const initialQuery = queryQueue[0] || 'Data Analyst';
   const initialUrl = buildNaukriSearchUrl(
     initialQuery,
-    settings.targetLocation,
-    settings.userYearsExp,
-    settings.jobFreshness
+    normalizedSettings.targetLocation,
+    normalizedSettings.userYearsExp,
+    normalizedSettings.jobFreshness
   );
 
   const session = {
     isRunning: true,
     isPaused: false,
     startedAt: Date.now(),
-    settings,
+    settings: normalizedSettings,
     queryQueue,
     currentQueryIndex: 0,
     processedJobIds: [],
@@ -408,10 +434,15 @@ async function handleSaveJob(job) {
     const data = await chrome.storage.local.get(['savedJobs']);
     const savedJobs = data.savedJobs || [];
 
-    const exists = savedJobs.some(j => (j.id && j.id === job.id) || (j.url && j.url === job.url));
+    const normSaveUrl = normalizeJobUrl(job.url);
+    const exists = savedJobs.some(j =>
+      (j.id && job.id && String(j.id) === String(job.id)) ||
+      (normSaveUrl && normalizeJobUrl(j.url) === normSaveUrl)
+    );
     if (!exists) {
       const newJob = {
         ...job,
+        url: normSaveUrl || job.url,
         savedAt: new Date().toLocaleString('en-US', {
           year: 'numeric', month: 'short', day: 'numeric',
           hour: '2-digit', minute: '2-digit'
@@ -487,7 +518,7 @@ async function handleJobApplied(job) {
     );
     const matchedSaved = matchingSavedIdx !== -1 ? savedJobs[matchingSavedIdx] : null;
 
-    let enrichedJob = job;
+    let enrichedJob = { ...job };
     if (matchedSaved) {
       const genericCompany = !job.company || job.company === 'Company' || job.company === 'Naukri Listing';
       enrichedJob = {
@@ -502,6 +533,8 @@ async function handleJobApplied(job) {
         contactInfo: (job.contactInfo && job.contactInfo.hasContact) ? job.contactInfo : (matchedSaved.contactInfo || job.contactInfo)
       };
     }
+    // Never carry over saved-job failure/timeout reasons into appliedJobs
+    delete enrichedJob.reason;
 
     const finalNormUrl = normalizeJobUrl(enrichedJob.url);
     const exists = appliedJobs.some(j =>
@@ -529,9 +562,9 @@ async function handleJobApplied(job) {
       ) || enrichedJob;
     }
 
-    // If this job was previously saved as incomplete for manual details, promote it to Applied without double-counting Scanned
+    // If this job was previously saved for manual completion/retry, promote it to Applied without double-counting Scanned
     let promotedFromSaved = false;
-    if (matchingSavedIdx !== -1 && /incomplete|timeout|login|rejected|manual/i.test(String(matchedSaved.reason || ''))) {
+    if (matchingSavedIdx !== -1 && /incomplete|timeout|login|rejected|manual|failed|detail|apply\s*button|unconfirmed|error/i.test(String(matchedSaved.reason || ''))) {
       savedJobs.splice(matchingSavedIdx, 1);
       await chrome.storage.local.set({ savedJobs });
       promotedFromSaved = true;

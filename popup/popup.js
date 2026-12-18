@@ -44,6 +44,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   const ruleDelay = document.getElementById('rule-delay');
   const ruleMaxJobs = document.getElementById('rule-max-jobs');
   const btnSaveRules = document.getElementById('btn-save-rules');
+  const btnResetRules = document.getElementById('btn-reset-rules');
+  const dashboardFilterWarning = document.getElementById('dashboard-filter-warning');
+  const dashboardFilterWarningText = document.getElementById('dashboard-filter-warning-text');
+  const btnFixFilters = document.getElementById('btn-fix-filters');
 
   // Profile elements
   const profFullName = document.getElementById('prof-fullname');
@@ -196,6 +200,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     ruleDelay.value = r.stepDelayMs || 1200;
     ruleMaxJobs.value = r.maxJobsPerSession || 25;
 
+    updateFilterWarningBanner();
+
     // Profile
     const p = prof.personal || {};
     profFullName.value = p.fullName || '';
@@ -327,10 +333,31 @@ document.addEventListener('DOMContentLoaded', async () => {
     return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+  function updateFilterWarningBanner() {
+    if (!dashboardFilterWarning || !dashboardFilterWarningText) return;
+    const issues = [];
+    if (!ruleQuery.value.trim()) issues.push('Target Job Titles empty');
+    if (!ruleTitleRelevance.checked) issues.push('Title Relevance OFF');
+    if (!ruleStrictLocation.checked) issues.push('Strict City OFF');
+    if (!ruleBlockSpam.checked) issues.push('Spam Block OFF');
+
+    if (issues.length > 0) {
+      dashboardFilterWarningText.textContent = `⚠️ Unfiltered risk: ${issues.join(' · ')}`;
+      dashboardFilterWarning.style.display = 'flex';
+    } else {
+      dashboardFilterWarning.style.display = 'none';
+    }
+  }
+
   // ===========================================================================
   // START & STOP AUTO-APPLY
   // ===========================================================================
   btnStart.addEventListener('click', async () => {
+    if (!ruleQuery.value.trim()) {
+      alert('Please enter at least one Target Job Title in Rules & Filters (e.g. Data Analyst, MIS Analyst, BI Analyst).');
+      btnStart.disabled = false;
+      return;
+    }
     btnStart.disabled = true;
     sessionBadge.textContent = 'Starting...';
 
@@ -455,12 +482,62 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     await chrome.storage.local.set(toStore);
     userProfile = prof;
+    updateFilterWarningBanner();
   }
 
   btnSaveRules.addEventListener('click', async () => {
     await saveRulesFromInputs();
     btnSaveRules.textContent = '✅ Saved!';
     setTimeout(() => { btnSaveRules.textContent = '💾 Save Filter Rules'; }, 1500);
+  });
+
+  async function restoreRecommendedRules() {
+    try {
+      const res = await fetch(chrome.runtime.getURL('data/default_profile.json'));
+      const def = res.ok ? await res.json() : null;
+      const d = def?.autoApplierSettings || {};
+      ruleQuery.value = d.targetJobQuery || 'Data Analyst, MIS Analyst, BI Analyst';
+      ruleLocation.value = d.targetLocation || 'Bengaluru';
+      ruleFreshness.value = String(d.jobFreshness || '1');
+      ruleExp.value = d.userYearsExp ?? 1;
+      ruleSalary.value = d.minMonthlySalary ?? 25000;
+      ruleUnlistedExp.value = d.unlistedExpAction || 'apply';
+      ruleBlacklist.value = d.blacklistKeywords || 'intern, unpaid, bpo, telecaller, tele caller, voice process, uk shift, us shift, faculty, teaching, night shift';
+      ruleCompanyBlacklist.value = d.blockedCompanies || 'TeamLease, Quess Corp, Crossing Hurdles, Outlier, Remotasks, Adecco, Randstad';
+      ruleStrictLocation.checked = true;
+      ruleSaveContact.checked = true;
+      ruleBlockSpam.checked = true;
+      ruleTitleRelevance.checked = true;
+      rulePauseUnanswered.checked = true;
+      ruleDelay.value = d.stepDelayMs || 1200;
+      ruleMaxJobs.value = d.maxJobsPerSession || 25;
+      await saveRulesFromInputs();
+    } catch (err) {
+      console.error('[Popup] Failed to restore defaults:', err);
+    }
+  }
+
+  if (btnResetRules) {
+    btnResetRules.addEventListener('click', async () => {
+      await restoreRecommendedRules();
+      btnResetRules.textContent = '✅ Restored!';
+      setTimeout(() => { btnResetRules.textContent = '🔄 Reset Defaults'; }, 1500);
+    });
+  }
+
+  if (btnFixFilters) {
+    btnFixFilters.addEventListener('click', async () => {
+      if (!ruleQuery.value.trim()) ruleQuery.value = 'Data Analyst, MIS Analyst, BI Analyst';
+      if (!ruleLocation.value.trim()) ruleLocation.value = 'Bengaluru';
+      ruleTitleRelevance.checked = true;
+      ruleStrictLocation.checked = true;
+      ruleBlockSpam.checked = true;
+      await saveRulesFromInputs();
+    });
+  }
+
+  [ruleQuery, ruleLocation, ruleTitleRelevance, ruleStrictLocation, ruleBlockSpam].forEach(el => {
+    if (el) el.addEventListener('change', updateFilterWarningBanner);
   });
 
   btnSaveProfile.addEventListener('click', async () => {

@@ -34,12 +34,17 @@
 
     const clean = normalizeText(text);
 
-    // 1. Extract Email addresses
+    // 1. Extract Email addresses (trim jammed non-domain words like ".workwhatsapp" or ".comapply")
     const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
     const rawEmails = clean.match(emailRegex) || [];
+    const jammedTldRegex = /^([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.(?:com|in|co\.in|org|net|edu|gov|io|ai|co|work|tech|info|biz|me|us|uk))(?:whatsapp|contact|call|apply|hr|email|phone|send|resume|now|here).*$/i;
     // Filter out common false positives (e.g. image filenames, sdk examples)
     const ignoredEmailDomains = ['example.com', 'sample.com', 'domain.com', 'email.com', 'naukri.com', 'infoedge.in'];
-    const emails = Array.from(new Set(rawEmails.map(e => e.trim().toLowerCase()))).filter(e => {
+    const emails = Array.from(new Set(rawEmails.map(e => {
+      const lower = e.trim().toLowerCase();
+      const jammed = lower.match(jammedTldRegex);
+      return jammed ? jammed[1] : lower;
+    }))).filter(e => {
       const domain = e.split('@')[1];
       return domain && !ignoredEmailDomains.includes(domain) && !e.endsWith('.png') && !e.endsWith('.jpg');
     });
@@ -237,6 +242,7 @@
     'jobs', 'job', 'role', 'opening', 'openings', 'hiring', 'intern', 'internship'
   ]);
   const NON_IT_ENG_RE = /\b(landscape|civil|structural|mechanical|electrical|hvac|piping|estimation|cad\s*drafting|drafting|industrial|chemical|marine|textile|biomedical|embedded|pcb|hardware)\b/i;
+  const UNRELATED_ANALYST_DOMAINS_RE = /\b(seo|sem|smm|ppc|tax|taxation|gst|transfer\s*pricing|payroll|compliances?|aml|kyc|kyb|conflicts|network|noc|soc|cyber\s*security|cybersecurity|infosec|information\s*security|servicenow|service\s*now|sap|oracle|erp|ar\s+analys\w*|ap\s+analys\w*|accounts\s*payable|accounts\s*receivable|order\s*to\s*cash|o2c|r2r|p2p|ptp|rcm|hospital\s*billing|medical\s*billing|clinical|pharma|hplc|gc-ms|wet\s*lab|qc\s*chemist|lab\s*chemist|microbiology|production\s*support|application\s*support|service\s*desk|help\s*desk|helpdesk|voice\s*process|chat\s*process|bpo|tele\s*call\w*|telecall\w*|staffing|talent\s*acquisition|recruiter|recruitment|hr\s+analys\w*|human\s*resource|content\s*analys\w*|cultural\s*intelligence|actuarial|claims|equity\s*research|treasury|underwriting|internal\s*audit|procurement|sourcing|sustainability|sustainable\s*operations|gis|vibration|legal|collections?)\b/i;
 
   function checkSingleRoleTitleRelevance(title, singleRole) {
     const target = singleRole.toLowerCase().trim();
@@ -247,6 +253,22 @@
       if (/\b(hplc|gc-ms|wet\s*lab|qc\s*chemist|lab\s*chemist|microbiology)\b/i.test(title) && !/\b(hplc|chemist|lab|microbiology)\b/i.test(target)) {
         return false;
       }
+
+      // If the target specifies a domain (e.g. "Data Analyst", "BI Analyst", "MIS Analyst", "Business Analyst"),
+      // reject specialized analysts in completely unrelated domains (SEO, Tax, Payroll, AML/KYC, Network, Support, Voice, HR, etc.)
+      const targetDomainSpecific = /\b(data|bi|business\s*intelligence|mis|business|product|financial|finance|marketing|pricing|operations|ops|risk|fraud|research|reporting|analytics)\b/i.test(target);
+      if (targetDomainSpecific && UNRELATED_ANALYST_DOMAINS_RE.test(title) && !UNRELATED_ANALYST_DOMAINS_RE.test(target)) {
+        return false;
+      }
+
+      // For explicit Data / BI / MIS targets, require matching data/BI/MIS/analytics/reporting/business signals
+      // (or a bare generic "Analyst" / "Associate Analyst" / "Junior Analyst" title without unrelated qualifiers)
+      if (/\b(data|bi|business\s*intelligence|mis)\b/i.test(target)) {
+        const hasDataDomainMatch = /\b(data|bi|business\s*intelligence|mis|analytics|reporting|insights|dashboard|sql|power\s*bi|powerbi|tableau|etl|database|business\s*analyst|product\s*analyst|decision\s*scien\w*|data\s*scien\w*)\b/i.test(title);
+        const isBareGenericAnalyst = /^(?:junior|jr\.?|associate|trainee|fresher|entry[\s-]*level|level\s*1|senior|sr\.?)?\s*analyst(?:\s*(?:i|ii|1|2))?$/i.test(title.trim());
+        return hasDataDomainMatch || isBareGenericAnalyst;
+      }
+
       if (/\b(analyst|analytics|analysis|bi|business intelligence|mis|data scien\w*)\b/i.test(title)) {
         return true;
       }
@@ -338,8 +360,8 @@
         regex = /\b(?:teaching|teacher|teachers)\b/i;
       } else if (token === 'faculty') {
         regex = /\b(?:faculty|faculties)\b/i;
-      } else if (token === 'telecaller') {
-        regex = /\b(?:telecaller|telecallers|telecalling)\b/i;
+      } else if (token === 'telecaller' || token === 'tele caller' || token === 'tele-caller') {
+        regex = /\btele[\s\-]?call(?:er|ers|ing)\b/i;
       } else {
         const words = token.split(/[\s\-/]+/).filter(Boolean);
         if (words.length === 0) continue;
@@ -408,8 +430,18 @@
       return loc.includes('hyderabad') || loc.includes('secunderabad') || loc.includes('remote');
     }
 
-    // 7. Direct containment
-    const cleanTargetTokens = target.split(/[\s,]+/).filter(t => t.length > 2);
+    // 7. Direct containment (strip common Indian state names so "Pune, Maharashtra" doesn't match all of Maharashtra)
+    const stateNames = new Set([
+      'karnataka', 'maharashtra', 'telangana', 'tamil', 'nadu', 'uttar', 'pradesh',
+      'haryana', 'west', 'bengal', 'gujarat', 'rajasthan', 'kerala', 'punjab',
+      'madhya', 'andhra', 'odisha', 'bihar', 'jharkhand', 'assam', 'chhattisgarh',
+      'uttarakhand', 'himachal', 'goa', 'india'
+    ]);
+    const cleanTargetTokens = target
+      .split(/[\s,]+/)
+      .map(t => t.trim())
+      .filter(t => t.length > 2 && !stateNames.has(t));
+    if (cleanTargetTokens.length === 0) return true;
     return cleanTargetTokens.some(t => loc.includes(t)) || loc.includes('remote') || loc.includes('work from home');
   }
 

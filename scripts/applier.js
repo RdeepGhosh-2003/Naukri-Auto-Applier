@@ -1233,6 +1233,14 @@
       const locAnchor = headerContainer?.querySelector('a[href*="jobs-in-"]');
       if (locAnchor) location = locAnchor.textContent.trim();
     }
+    const expEl = document.querySelector('.styles_jhc__exp__k_giM, [class*="exp-container"], [class*="experience"], [class*="exp"]');
+    let expText = (expEl?.textContent || '').trim();
+    if (!expText) {
+      const expMatch = headerText.match(/(\d+\s*-\s*\d+\s*(?:years|yrs)|\d+\+?\s*(?:years|yrs))/i);
+      if (expMatch) expText = expMatch[1];
+    }
+    const postedEl = document.querySelector('.styles_jhc__jd-stats__KrId0, .styles_jhc__stat__vY6jL, [class*="stat"], [class*="posted"]');
+    const postedText = (postedEl?.innerText || postedEl?.textContent || headerText).trim();
 
     // Extract recruiter contact from the full page text if available
     const pageFullText = `${title}\n${company}\n${document.body?.innerText || ''}`;
@@ -1255,11 +1263,11 @@
     }
 
     try {
-    // Re-check full untruncated title & JD description against Negative Keywords / Spam / Title / Company blacklist on auto child tabs
+    // Re-check full untruncated title, JD, location, experience, salary & freshness on auto child tabs
     if (!isManual && window.NaukriMatcher) {
       const fullDescEl = document.querySelector('.styles_JDC__dang-inner-html__h0K4t, [class*="job-desc" i], section[class*="description" i], [class*="jd-description" i]');
       const fullJdText = (fullDescEl?.textContent || '').trim();
-      const detailCheckText = `${title}\n${company}\n${fullJdText}`;
+      const detailCheckText = `${title}\n${company}\n${location}\n${expText}\n${salaryText}\n${postedText}\n${fullJdText}`;
 
       if (settings.blockAiSpam !== false) {
         const spamRes = window.NaukriMatcher.isAiGigSpam(title, company, fullJdText);
@@ -1270,13 +1278,29 @@
         }
       }
 
-      if (settings.matchTitleRelevance !== false && settings.targetJobQuery) {
-        const isTitleOk = window.NaukriMatcher.checkTitleRelevance(title, settings.targetJobQuery);
+      const activeDetailQuery = data.autoApplySession?.queryQueue?.[data.autoApplySession?.currentQueryIndex] || settings.targetJobQuery;
+      if (settings.matchTitleRelevance !== false && activeDetailQuery) {
+        const isTitleOk = window.NaukriMatcher.checkTitleRelevance(title, activeDetailQuery);
         if (!isTitleOk) {
-          log(`⏭️ Skipped on details page (Title Irrelevant): "${title}" for "${settings.targetJobQuery}"`, 'warning');
+          log(`⏭️ Skipped on details page (Title Irrelevant): "${title}" for "${activeDetailQuery}"`, 'warning');
           setBtnUi('⏭️ Skipped (Title Irrelevant)', '#64748b', false);
           await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'title_relevance' } });
           return finishDetail('skipped', 'title_relevance', false);
+        }
+      }
+
+      if (settings.blockedCompanies && window.NaukriMatcher.isCompanyBlocked(company, settings.blockedCompanies)) {
+        log(`⏭️ Skipped on details page (Blocked Company): "${company}"`, 'warning');
+        await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'company' } });
+        return finishDetail('skipped', 'company', false);
+      }
+
+      if (settings.strictLocation && settings.targetLocation && location) {
+        if (!window.NaukriMatcher.checkLocationMatch(location, settings.targetLocation)) {
+          log(`⏭️ Skipped on details page (Outside Target City: "${location}")`, 'warning');
+          setBtnUi('⏭️ Skipped (Location)', '#64748b', false);
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'location' } });
+          return finishDetail('skipped', 'location', false);
         }
       }
 
@@ -1292,10 +1316,31 @@
         }
       }
 
-      if (settings.blockedCompanies && window.NaukriMatcher.isCompanyBlocked(company, settings.blockedCompanies)) {
-        log(`⏭️ Skipped on details page (Blocked Company): "${company}"`, 'warning');
-        await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'company' } });
-        return finishDetail('skipped', 'company', false);
+      const parsedDetailExp = window.NaukriMatcher.parseExperienceRequirement(title, fullJdText, expText);
+      if (parsedDetailExp !== null && settings.userYearsExp !== undefined && parsedDetailExp > Number(settings.userYearsExp)) {
+        log(`⏭️ Skipped on details page (Requires ${parsedDetailExp}+ Yrs Exp): "${title}"`, 'warning');
+        setBtnUi(`⏭️ Skipped (${parsedDetailExp}+ Yrs)`, '#64748b', false);
+        await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'experience' } });
+        return finishDetail('skipped', 'experience', false);
+      }
+
+      if (settings.minMonthlySalary && salaryText) {
+        const salParsed = window.NaukriMatcher.parseMonthlySalary(salaryText);
+        if (salParsed && salParsed.maxMonthly && salParsed.maxMonthly < Number(settings.minMonthlySalary)) {
+          log(`⏭️ Skipped on details page (Salary below ₹${settings.minMonthlySalary}/mo): "${salaryText}"`, 'warning');
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'salary' } });
+          return finishDetail('skipped', 'salary', false);
+        }
+      }
+
+      if (settings.jobFreshness && settings.jobFreshness !== 'all' && window.NaukriMatcher.parseJobAgeDays) {
+        const postAgeDays = window.NaukriMatcher.parseJobAgeDays(postedText || headerText);
+        const maxAgeDays = Number(settings.jobFreshness);
+        if (postAgeDays !== null && !isNaN(maxAgeDays) && postAgeDays > maxAgeDays) {
+          log(`⏭️ Skipped on details page (Stale Post: ~${postAgeDays}d old)`, 'warning');
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'freshness' } });
+          return finishDetail('skipped', 'freshness', false);
+        }
       }
     }
 
@@ -1999,6 +2044,32 @@
         await sendRuntimeMessage({
           action: 'DETAIL_APPLY_FINISHED',
           status: 'applied'
+        });
+      }
+    } else {
+      const isLimitOrError = urlConfirmStatus === 'error' || saveApplyErrorPhrases.some((p) => pageText.includes(p));
+      const errReason = isLimitOrError
+        ? 'Naukri Apply Error / Limit / Expired'
+        : 'Application Status Unconfirmed (Manual Review)';
+      log(`⚠️ saveApply did not confirm success (${errReason}).`, 'warning');
+      updateFloatingPill(`⚠️ ${errReason}`, { isDone: true, status: 'warning', showStop: false });
+
+      await sendRuntimeMessage({
+        action: 'SAVE_JOB',
+        job: {
+          title: document.title || 'Job Listing',
+          company: 'Naukri Listing',
+          url: window.location.href.split('#')[0],
+          reason: errReason
+        }
+      });
+
+      if (isPendingChild) {
+        await sendRuntimeMessage({
+          action: 'DETAIL_APPLY_FINISHED',
+          status: 'saved',
+          reason: isLimitOrError ? 'saveApply_error' : 'saveApply_unconfirmed',
+          keepTabOpen: false
         });
       }
     }

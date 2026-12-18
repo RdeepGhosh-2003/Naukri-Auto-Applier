@@ -15,7 +15,7 @@
   "work": {
     "targetRole": {
       "jobTitle": "Data Analyst, MIS Analyst, Business Intelligence Analyst",
-      "targetLocation": "Bengaluru, Karnataka",
+      "targetLocation": "Bengaluru",
       "expectedSalary": "600000",
       "noticePeriod": "Immediate",
       "targetResumeName": "Resume.pdf"
@@ -35,7 +35,7 @@
   },
   "autoApplierSettings": {
     "targetJobQuery": "Data Analyst, MIS Analyst, BI Analyst",
-    "targetLocation": "Bengaluru, Karnataka",
+    "targetLocation": "Bengaluru",
     "minMonthlySalary": 25000,
     "userYearsExp": 1,
     "unlistedExpAction": "apply",
@@ -45,7 +45,7 @@
     "matchTitleRelevance": true,
     "saveContactJobs": true,
     "blockedCompanies": "TeamLease, Quess Corp, Crossing Hurdles, Outlier, Remotasks, Adecco, Randstad",
-    "blacklistKeywords": "intern, unpaid, bpo, telecaller, faculty, teaching, night shift",
+    "blacklistKeywords": "intern, unpaid, bpo, telecaller, tele caller, voice process, uk shift, us shift, faculty, teaching, night shift",
     "jobFreshness": "1",
     "stepDelayMs": 1200,
     "openManualTab": true,

@@ -65,6 +65,11 @@
           </div>
         </div>
 
+        <div id="dashboard-filter-warning" class="dashboard-recent-applied" style="display: none; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12);">
+          <span id="dashboard-filter-warning-text" class="recent-applied-meta" style="color: #fbbf24; flex: 1;"></span>
+          <button id="btn-fix-filters" class="btn btn-small btn-secondary" style="white-space: nowrap;">Fix Filters</button>
+        </div>
+
         <div class="metrics-grid">
           <div class="metric-card">
             <span class="metric-label">Scanned</span>
@@ -214,7 +219,10 @@
             </div>
           </div>
 
-          <button id="btn-save-rules" class="btn btn-secondary btn-block">💾 Save Filter Rules</button>
+          <div class="form-row" style="gap: 8px;">
+            <button id="btn-save-rules" class="btn btn-secondary btn-block">💾 Save Filter Rules</button>
+            <button id="btn-reset-rules" class="btn btn-secondary" style="white-space: nowrap;" title="Restore recommended strict filter defaults">🔄 Reset Defaults</button>
+          </div>
         </div>
       </section>
 
