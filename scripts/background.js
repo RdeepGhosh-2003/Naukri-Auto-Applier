@@ -275,6 +275,7 @@ async function handleStartAutoApply(settings) {
       salary: 0,
       experience: 0,
       already_applied: 0,
+      already_saved: 0,
       easy_apply: 0,
       unrecognized: 0
     }
@@ -427,46 +428,71 @@ async function handleSessionCompleted() {
 }
 
 // ============================================================================
-// 4. RECORD SAVED & APPLIED JOBS (WITH CONTACT INFO & INDICATOR)
+// 4. RECORD SAVED & APPLIED JOBS (WITH CONTACT INFO, MUTEX & DEDUP)
 // ============================================================================
-async function handleSaveJob(job) {
-  try {
-    const data = await chrome.storage.local.get(['savedJobs']);
-    const savedJobs = data.savedJobs || [];
+let storageWriteQueue = Promise.resolve();
 
-    const normSaveUrl = normalizeJobUrl(job.url);
-    const exists = savedJobs.some(j =>
-      (j.id && job.id && String(j.id) === String(job.id)) ||
-      (normSaveUrl && normalizeJobUrl(j.url) === normSaveUrl)
-    );
-    if (!exists) {
-      const newJob = {
-        ...job,
-        url: normSaveUrl || job.url,
-        savedAt: new Date().toLocaleString('en-US', {
-          year: 'numeric', month: 'short', day: 'numeric',
-          hour: '2-digit', minute: '2-digit'
-        })
-      };
-      savedJobs.unshift(newJob);
-      if (savedJobs.length > 500) savedJobs.pop();
+function withStorageWriteLock(fn) {
+  const next = storageWriteQueue.then(fn, fn);
+  storageWriteQueue = next.catch(() => {});
+  return next;
+}
 
-      await chrome.storage.local.set({ savedJobs });
+function handleSaveJob(job) {
+  return withStorageWriteLock(async () => {
+    try {
+      const data = await chrome.storage.local.get(['savedJobs']);
+      const savedJobs = data.savedJobs || [];
+
+      const normSaveUrl = normalizeJobUrl(job.url);
+      const existingIdx = savedJobs.findIndex(j =>
+        (j.id && job.id && String(j.id) === String(job.id)) ||
+        (normSaveUrl && normalizeJobUrl(j.url) === normSaveUrl)
+      );
+
+      if (existingIdx === -1) {
+        const newJob = {
+          ...job,
+          url: normSaveUrl || job.url,
+          savedAt: new Date().toLocaleString('en-US', {
+            year: 'numeric', month: 'short', day: 'numeric',
+            hour: '2-digit', minute: '2-digit'
+          })
+        };
+        savedJobs.unshift(newJob);
+        if (savedJobs.length > 2000) savedJobs.length = 2000;
+
+        await chrome.storage.local.set({ savedJobs });
+        await updateSessionStats({ saved: 1 });
+
+        const contactNote = job.contactInfo?.email || job.contactInfo?.phone
+          ? ` [📞 ${job.contactInfo.email || ''} ${job.contactInfo.phone || ''}]`
+          : '';
+        await appendSessionLog(`📋 Saved Job: "${job.title}" at "${job.company}" (${job.reason || 'Manual Review'})${contactNote}`, 'info');
+        return { success: true, isNew: true };
+      } else {
+        const existing = savedJobs[existingIdx];
+        let updated = false;
+        if (!existing.id && job.id) { existing.id = job.id; updated = true; }
+        if (!existing.location && job.location) { existing.location = job.location; updated = true; }
+        if (!existing.salary && job.salary) { existing.salary = job.salary; updated = true; }
+        if ((!existing.contactInfo || !existing.contactInfo.hasContact) && job.contactInfo?.hasContact) {
+          existing.contactInfo = job.contactInfo;
+          updated = true;
+        }
+        if (updated) {
+          await chrome.storage.local.set({ savedJobs });
+        }
+
+        await updateSessionStats({ skipped: 1, reason: 'already_saved' });
+        await appendSessionLog(`ℹ️ Already in Saved Jobs: "${job.title || existing.title}" at "${job.company || existing.company}" (skipped duplicate).`, 'info');
+        return { success: true, isNew: false };
+      }
+    } catch (err) {
+      console.error('[Background] Save job error:', err);
+      return { success: false, error: err.message };
     }
-
-    // Update stats atomically
-    await updateSessionStats({ saved: 1 });
-
-    const contactNote = job.contactInfo?.email || job.contactInfo?.phone
-      ? ` [📞 ${job.contactInfo.email || ''} ${job.contactInfo.phone || ''}]`
-      : '';
-    await appendSessionLog(`📋 Saved Job: "${job.title}" at "${job.company}" (${job.reason || 'Manual Review'})${contactNote}`, 'info');
-
-    return { success: true };
-  } catch (err) {
-    console.error('[Background] Save job error:', err);
-    return { success: false, error: err.message };
-  }
+  });
 }
 
 function normalizeJobUrl(url) {
@@ -505,7 +531,8 @@ function enrichJobWithPendingContext(job, tabId) {
   };
 }
 
-async function handleJobApplied(job) {
+function handleJobApplied(job) {
+  return withStorageWriteLock(async () => {
   try {
     const data = await chrome.storage.local.get(['appliedJobs', 'savedJobs']);
     const appliedJobs = data.appliedJobs || [];
@@ -552,7 +579,7 @@ async function handleJobApplied(job) {
         })
       };
       appliedJobs.unshift(recordedJob);
-      if (appliedJobs.length > 500) appliedJobs.pop();
+      if (appliedJobs.length > 2000) appliedJobs.length = 2000;
 
       await chrome.storage.local.set({ appliedJobs });
     } else {
@@ -602,6 +629,7 @@ async function handleJobApplied(job) {
     console.error('[Background] Job applied error:', err);
     return { success: false, error: err.message };
   }
+  });
 }
 
 // ============================================================================

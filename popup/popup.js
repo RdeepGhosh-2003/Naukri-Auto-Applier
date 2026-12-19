@@ -869,6 +869,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     { key: 'title_relevance', label: '🎯 Title Relevance Filter', class: 'fill-relevance' },
     { key: 'freshness', label: '📅 Stale / Post Age Exceeded', class: 'fill-other' },
     { key: 'already_applied', label: '📋 Already Applied', class: 'fill-other' },
+    { key: 'already_saved', label: '💾 Already in Saved Jobs', class: 'fill-other' },
     { key: 'easy_apply', label: '⚡ External Site', class: 'fill-easy' },
     { key: 'unrecognized', label: '❓ Unrecognized / Expired', class: 'fill-other' }
   ];

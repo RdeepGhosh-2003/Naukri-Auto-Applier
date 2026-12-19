@@ -14,14 +14,40 @@
   let isRunning = false;
   let isHalted = false;
   let processedJobIds = new Set();
+  let knownAppliedIds = new Set();
+  let knownAppliedUrls = new Set();
+  let knownSavedStaticIds = new Set();
+  let knownSavedStaticUrls = new Set();
 
-  // Load and persist processed job IDs
+  function normUrlKey(u) {
+    return String(u || '').split('#')[0].split('?')[0].trim().toLowerCase();
+  }
+
+  // Load and persist processed, applied, and non-retryable saved job IDs/URLs
   async function loadProcessedJobIds() {
     try {
-      const data = await chrome.storage.local.get(['autoApplySession']);
+      const data = await chrome.storage.local.get(['autoApplySession', 'appliedJobs', 'savedJobs']);
       const list = data?.autoApplySession?.processedJobIds || [];
       processedJobIds.clear();
       list.forEach(id => processedJobIds.add(String(id)));
+
+      knownAppliedIds.clear();
+      knownAppliedUrls.clear();
+      for (const j of (data.appliedJobs || [])) {
+        if (j?.id) knownAppliedIds.add(String(j.id));
+        const u = normUrlKey(j?.url);
+        if (u) knownAppliedUrls.add(u);
+      }
+
+      knownSavedStaticIds.clear();
+      knownSavedStaticUrls.clear();
+      for (const j of (data.savedJobs || [])) {
+        const isRetryable = /incomplete|timeout|login|rejected|manual|failed|detail|apply\s*button|unconfirmed|error/i.test(String(j?.reason || ''));
+        if (isRetryable) continue;
+        if (j?.id) knownSavedStaticIds.add(String(j.id));
+        const u = normUrlKey(j?.url);
+        if (u) knownSavedStaticUrls.add(u);
+      }
     } catch (_) {}
   }
 
@@ -558,7 +584,21 @@
 
     log(`🔍 Inspecting: "${title}" at "${company}" (${location})`, 'info');
 
-    // Quick card-level Already Applied check before opening detail tab
+    // Quick card-level Already Applied / Already Saved check before opening detail tab
+    const normCardUrl = normUrlKey(jobUrl);
+    if ((jobId && knownAppliedIds.has(String(jobId))) || (normCardUrl && knownAppliedUrls.has(normCardUrl))) {
+      log(`ℹ️ Already applied previously: "${title}" at "${company}".`, 'info');
+      await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'already_applied' } });
+      card.style.border = originalBorder;
+      return 'skipped';
+    }
+    if ((jobId && knownSavedStaticIds.has(String(jobId))) || (normCardUrl && knownSavedStaticUrls.has(normCardUrl))) {
+      log(`ℹ️ Already in Saved Jobs: "${title}" at "${company}".`, 'info');
+      await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'already_saved' } });
+      card.style.border = originalBorder;
+      return 'skipped';
+    }
+
     const cardAppliedBadge = card.querySelector('.already-applied, [id*="already-applied"], [class*="already-applied" i], span[class*="applied" i], button[class*="applied" i]');
     if (cardAppliedBadge && /^(applied|already applied)$/i.test((cardAppliedBadge.textContent || '').trim())) {
       log(`ℹ️ Already applied to "${title}" at "${company}".`, 'info');
@@ -1447,7 +1487,7 @@
         updateFloatingPill('⚠️ Please Login to Naukri to Apply', { isDone: true, status: 'warning', showStop: false });
         await sendRuntimeMessage({
           action: 'SAVE_JOB',
-          job: { title, company, url: jobUrl, reason: 'Naukri Login Required', contactInfo }
+          job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason: 'Naukri Login Required', contactInfo }
         });
         const shouldOpenLoginTab = settings.openManualTab !== false;
         return finishDetail('saved', 'login_required', shouldOpenLoginTab);
@@ -1457,7 +1497,7 @@
       setBtnUi('⚠️ Apply Button Not Found', '#ef4444', false);
       await sendRuntimeMessage({
         action: 'SAVE_JOB',
-        job: { title, company, url: jobUrl, reason: 'Apply Button Not Found on Details', contactInfo }
+        job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason: 'Apply Button Not Found on Details', contactInfo }
       });
       return finishDetail('saved', 'apply_button_not_found');
     }
@@ -1485,7 +1525,7 @@
         : 'External Company Site';
       await sendRuntimeMessage({
         action: 'SAVE_JOB',
-        job: { title, company, url: companyUrl, reason: reasonText, contactInfo }
+        job: { id: jobId, title, company, location, salary: salaryText, url: companyUrl, reason: reasonText, contactInfo }
       });
       return finishDetail('saved', 'company_site');
     }
@@ -1525,7 +1565,7 @@
       updateFloatingPill('⚠️ Please Login to Naukri to Apply', { isDone: true, status: 'warning', showStop: false });
       await sendRuntimeMessage({
         action: 'SAVE_JOB',
-        job: { title, company, url: jobUrl, reason: 'Naukri Login Required', contactInfo }
+        job: { id: jobId, title, company, location, salary: salaryText, url: jobUrl, reason: 'Naukri Login Required', contactInfo }
       });
       const shouldOpenLoginTab = settings.openManualTab !== false;
       return finishDetail('saved', 'login_required', shouldOpenLoginTab);
@@ -1885,9 +1925,10 @@
     if (isCompanySite) {
       renderDetailFloatingWidget({ state: 'company_site' });
       const companyUrl = applyBtnCandidate?.href || (applyBtnCandidate?.closest('a') ? applyBtnCandidate.closest('a').href : jobUrl);
+      const standaloneIdMatch = jobUrl.match(/-(\d{7,15})(?:\?|$)/);
       await sendRuntimeMessage({
         action: 'SAVE_JOB',
-        job: { title, company, url: companyUrl, reason: 'External Company Site', contactInfo }
+        job: { id: standaloneIdMatch ? standaloneIdMatch[1] : null, title, company, location, salary: salaryText, url: companyUrl, reason: 'External Company Site', contactInfo }
       });
       return;
     }
