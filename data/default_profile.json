@@ -44,7 +44,7 @@
     "blockAiSpam": true,
     "matchTitleRelevance": true,
     "saveContactJobs": true,
-    "blockedCompanies": "TeamLease, Quess Corp, Crossing Hurdles, Outlier, Remotasks, Adecco, Randstad",
+    "blockedCompanies": "TeamLease, Quess Corp, Crossing Hurdles, Outlier, Remotasks, Adecco, Randstad, Clifyx",
     "blacklistKeywords": "intern, unpaid, bpo, telecaller, tele caller, voice process, uk shift, us shift, faculty, teaching, night shift",
     "jobFreshness": "1",
     "stepDelayMs": 1200,

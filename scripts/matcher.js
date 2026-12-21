@@ -242,9 +242,10 @@
     'jobs', 'job', 'role', 'opening', 'openings', 'hiring', 'intern', 'internship'
   ]);
   const NON_IT_ENG_RE = /\b(landscape|civil|structural|mechanical|electrical|hvac|piping|estimation|cad\s*drafting|drafting|industrial|chemical|marine|textile|biomedical|embedded|pcb|hardware)\b/i;
-  const UNRELATED_ANALYST_DOMAINS_RE = /\b(seo|sem|smm|ppc|tax|taxation|gst|transfer\s*pricing|payroll|compliances?|aml|kyc|kyb|conflicts|network|noc|soc|cyber\s*security|cybersecurity|infosec|information\s*security|servicenow|service\s*now|sap|oracle|erp|ar\s+analys\w*|ap\s+analys\w*|accounts\s*payable|accounts\s*receivable|order\s*to\s*cash|o2c|r2r|p2p|ptp|rcm|hospital\s*billing|medical\s*billing|clinical|pharma|hplc|gc-ms|wet\s*lab|qc\s*chemist|lab\s*chemist|microbiology|production\s*support|application\s*support|service\s*desk|help\s*desk|helpdesk|voice\s*process|chat\s*process|bpo|tele\s*call\w*|telecall\w*|staffing|talent\s*acquisition|recruiter|recruitment|hr\s+analys\w*|human\s*resource|content\s*analys\w*|cultural\s*intelligence|actuarial|claims|equity\s*research|treasury|underwriting|internal\s*audit|procurement|sourcing|sustainability|sustainable\s*operations|gis|vibration|legal|collections?)\b/i;
+  const UNRELATED_ANALYST_DOMAINS_RE = /\b(seo|sem|smm|ppc|tax|taxation|gst|transfer\s*pricing|payroll|compliances?|aml|kyc|kyb|conflicts|network|noc|soc|cyber\s*security|cybersecurity|infosec|information\s*security|servicenow|service\s*now|sap|oracle|erp|ar\s+analys\w*|ap\s+analys\w*|accounts\s*payable|accounts\s*receivable|order\s*to\s*cash|o2c|r2r|p2p|ptp|rcm|hospital\s*billing|medical\s*billing|clinical|pharma|hplc|gc-ms|wet\s*lab|qc\s*chemist|lab\s*chemist|microbiology|production\s*support|application\s*support|service\s*desk|help\s*desk|helpdesk|voice\s*process|chat\s*process|bpo|tele\s*call\w*|telecall\w*|staffing|talent\s*acquisition|recruiter|recruitment|hr|human\s*resource|content\s*analys\w*|cultural\s*intelligence|actuarial|claims|equity\s*research|treasury|underwriting|internal\s*audit|procurement|sourcing|sustainability|sustainable\s*operations|gis|vibration|legal|collections?|devops|terraform|kubernetes|aws\s+config\w*)\b/i;
 
-  function checkSingleRoleTitleRelevance(title, singleRole) {
+  function checkSingleRoleTitleRelevance(jobTitle, singleRole) {
+    const title = String(jobTitle || '').toLowerCase().replace(/[_/]+/g, ' ');
     const target = singleRole.toLowerCase().trim();
     if (!target) return true;
 
@@ -255,16 +256,18 @@
       }
 
       // If the target specifies a domain (e.g. "Data Analyst", "BI Analyst", "MIS Analyst", "Business Analyst"),
-      // reject specialized analysts in completely unrelated domains (SEO, Tax, Payroll, AML/KYC, Network, Support, Voice, HR, etc.)
+      // reject specialized analysts/roles in completely unrelated domains (SEO, Tax, Payroll, AML/KYC, Network, Support, Voice, HR, DevOps, etc.)
       const targetDomainSpecific = /\b(data|bi|business\s*intelligence|mis|business|product|financial|finance|marketing|pricing|operations|ops|risk|fraud|research|reporting|analytics)\b/i.test(target);
       if (targetDomainSpecific && UNRELATED_ANALYST_DOMAINS_RE.test(title) && !UNRELATED_ANALYST_DOMAINS_RE.test(target)) {
         return false;
       }
 
-      // For explicit Data / BI / MIS targets, require matching data/BI/MIS/analytics/reporting/business signals
-      // (or a bare generic "Analyst" / "Associate Analyst" / "Junior Analyst" title without unrelated qualifiers)
+      // For explicit Data / BI / MIS targets, require BOTH a data/BI/MIS/analytics signal AND an analyst/BI/MIS/science role
+      // (so generic DevOps/Cloud postings mentioning "data" or "SQL" don't slip through)
       if (/\b(data|bi|business\s*intelligence|mis)\b/i.test(target)) {
-        const hasDataDomainMatch = /\b(data|bi|business\s*intelligence|mis|analytics|reporting|insights|dashboard|sql|power\s*bi|powerbi|tableau|etl|database|business\s*analyst|product\s*analyst|decision\s*scien\w*|data\s*scien\w*)\b/i.test(title);
+        const titleForRoleCheck = title.replace(/\bpower\s*bi\b/gi, 'powerbi');
+        const hasAnalystRoleWord = /\b(analys\w*|analytic\w*|bi|business\s*intelligence|mis|reporting|insights|data\s*scien\w*|decision\s*scien\w*|statistician)\b/i.test(titleForRoleCheck);
+        const hasDataDomainMatch = hasAnalystRoleWord && /\b(data|bi|business\s*intelligence|mis|analytics|analytic|reporting|insights|dashboard|sql|power\s*bi|powerbi|tableau|etl|database|business\s*analyst|product\s*analyst|decision\s*scien\w*|data\s*scien\w*)\b/i.test(title);
         const isBareGenericAnalyst = /^(?:junior|jr\.?|associate|trainee|fresher|entry[\s-]*level|level\s*1|senior|sr\.?)?\s*analyst(?:\s*(?:i|ii|1|2))?$/i.test(title.trim());
         return hasDataDomainMatch || isBareGenericAnalyst;
       }
