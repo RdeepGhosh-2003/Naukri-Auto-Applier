@@ -240,7 +240,8 @@ async function handleStartAutoApply(settings) {
 
   const normalizedSettings = {
     ...(settings || {}),
-    targetJobQuery: (settings?.targetJobQuery || '').trim() || 'Data Analyst, MIS Analyst, BI Analyst'
+    targetJobQuery: (settings?.targetJobQuery || '').trim() || 'Data Analyst, MIS Analyst, BI Analyst',
+    scanRecommendedJobs: settings?.scanRecommendedJobs !== false
   };
 
   const queryQueue = normalizedSettings.targetJobQuery
@@ -260,6 +261,8 @@ async function handleStartAutoApply(settings) {
     isRunning: true,
     isPaused: false,
     startedAt: Date.now(),
+    phase: 'search',
+    recommendedTabIndex: 0,
     settings: normalizedSettings,
     queryQueue,
     currentQueryIndex: 0,
@@ -368,12 +371,17 @@ async function handleResumeAutoApply() {
   return { success: true };
 }
 
-async function handleQueryResultsFinished(senderTabId = null) {
+async function handleQueryResultsFinished(senderTabId = null, recommendedJobsUrl = null) {
   const data = await chrome.storage.local.get(['autoApplySession']);
   const session = data.autoApplySession;
   if (!session || !session.isRunning || session.isPaused) return;
   if (senderTabId && session.tabId && senderTabId !== session.tabId) {
     console.log(`[Background] Ignoring QUERY_RESULTS_FINISHED from non-session tab ${senderTabId} (active crawl tab is ${session.tabId})`);
+    return;
+  }
+
+  if (session.phase === 'recommended_jobs') {
+    await handleSessionCompleted();
     return;
   }
 
@@ -385,7 +393,7 @@ async function handleQueryResultsFinished(senderTabId = null) {
     session.currentQueryIndex = nextIndex;
     const nextQuery = queue[nextIndex];
     if (!nextQuery) {
-      await handleSessionCompleted();
+      await handleQueryResultsFinished(senderTabId, recommendedJobsUrl);
       return;
     }
 
@@ -401,6 +409,28 @@ async function handleQueryResultsFinished(senderTabId = null) {
 
     if (session.tabId) {
       await chrome.tabs.update(session.tabId, { url: nextUrl, active: true });
+    }
+  } else if (session.settings?.scanRecommendedJobs !== false) {
+    session.phase = 'recommended_jobs';
+    session.recommendedTabIndex = 0;
+
+    let targetRecUrl = 'https://www.naukri.com/mnjuser/recommendedjobs';
+    if (recommendedJobsUrl && /^https:\/\/[^/]*naukri\.com\//i.test(recommendedJobsUrl) && /recommendedjobs/i.test(recommendedJobsUrl)) {
+      targetRecUrl = recommendedJobsUrl;
+    }
+
+    await chrome.storage.local.set({ autoApplySession: session });
+    await appendSessionLog(
+      '🧭 Search queue finished! Opening "Jobs" (Recommended Jobs) to scan Applies, Handpicked, Searches, Profile, Preferences & You might like...',
+      'info'
+    );
+
+    if (session.tabId) {
+      await chrome.tabs.update(session.tabId, { url: targetRecUrl, active: true });
+    } else {
+      const tab = await chrome.tabs.create({ url: targetRecUrl, active: true });
+      session.tabId = tab.id;
+      await chrome.storage.local.set({ autoApplySession: session });
     }
   } else {
     await handleSessionCompleted();
@@ -789,9 +819,22 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === 'QUERY_RESULTS_FINISHED') {
-    handleQueryResultsFinished(sender.tab?.id || null)
+    handleQueryResultsFinished(sender.tab?.id || null, request.recommendedJobsUrl || null)
       .then(() => sendResponse({ success: true }))
       .catch(err => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  if (request.action === 'RECOMMENDED_JOBS_FINISHED') {
+    chrome.storage.local.get(['autoApplySession']).then(async (data) => {
+      const s = data.autoApplySession;
+      if (sender.tab?.id && s?.tabId && sender.tab.id !== s.tabId) {
+        sendResponse({ success: false, ignored: true });
+        return;
+      }
+      await handleSessionCompleted();
+      sendResponse({ success: true });
+    }).catch(err => sendResponse({ success: false, error: err.message }));
     return true;
   }
 

@@ -256,19 +256,120 @@
     if (isRunning) updateFloatingPill(message.slice(0, 52));
   }
 
+  function isRecommendedJobsPage() {
+    const p = (window.location.pathname || '').toLowerCase();
+    return p.includes('/recommendedjobs') || p.includes('/recommended-jobs');
+  }
+
+  function findHeaderJobsUrl() {
+    try {
+      const headerLinks = Array.from(document.querySelectorAll('header a, nav a, [class*="nI-gNb"] a, a[title*="Recommended" i]'));
+      const recLink = headerLinks.find((a) => {
+        const href = (a.href || a.getAttribute('href') || '').toLowerCase();
+        const txt = (a.textContent || '').replace(/\d+/g, '').trim().toLowerCase();
+        const title = (a.getAttribute('title') || '').toLowerCase();
+        return href.includes('recommendedjobs') || title.includes('recommended jobs') || (txt === 'jobs' && href.includes('naukri.com'));
+      });
+      if (recLink && recLink.href && /^https?:\/\//i.test(recLink.href) && recLink.href.toLowerCase().includes('recommendedjobs')) {
+        return recLink.href;
+      }
+    } catch (_) {}
+    return 'https://www.naukri.com/mnjuser/recommendedjobs';
+  }
+
   // Extract ID from card or link
   function extractJobId(card) {
     if (!card) return null;
-    let id = card.getAttribute('data-job-id') || card.getAttribute('data-jobid') || card.getAttribute('id');
-    if (id) return id;
+    let id =
+      card.getAttribute('data-job-id') ||
+      card.getAttribute('data-jobid') ||
+      card.getAttribute('data-id') ||
+      card.querySelector('[data-job-id]')?.getAttribute('data-job-id') ||
+      card.getAttribute('id');
+    if (id && !/^(root|app|tuple|card)$/i.test(id)) return id;
 
-    const link = card.querySelector('a.title, a[href*="job-listings"]');
+    const link = card.querySelector('a.title[href], a[href*="job-listings"], a[href*="job-desc"]') ||
+                 card.closest('a[href*="job-listings"], a[href*="job-desc"]');
     if (link && link.href) {
       const match = link.href.match(/job-listings-.*?-(\d+)(?:\?|$)/i) || link.href.match(/-(\d{7,15})(?:\?|$)/);
       if (match && match[1]) return match[1];
       return link.href.split('?')[0];
     }
     return null;
+  }
+
+  function extractJobUrl(card, titleEl, jobId, title) {
+    const candidates = [
+      titleEl?.href,
+      card?.querySelector('a[href*="job-listings"], a[href*="job-desc"], a.title[href], a[class*="title"][href], .row1 a[href], .jobTupleHeader a[href]')?.href,
+      card?.closest?.('a[href*="job-listings"], a[href*="job-desc"]')?.href,
+      card?.getAttribute?.('data-url'),
+      card?.getAttribute?.('data-href')
+    ];
+
+    for (const raw of candidates) {
+      if (!raw) continue;
+      const str = String(raw).trim();
+      if (!str || str === '#' || /^javascript:/i.test(str)) continue;
+      if (/\/mnjuser\/recommendedjobs/i.test(str) && !/job-listings|job-desc/i.test(str)) continue;
+      return str.startsWith('http') ? str : `https://www.naukri.com${str.startsWith('/') ? '' : '/'}${str}`;
+    }
+
+    const anyJobAnchor = Array.from(card?.querySelectorAll('a[href]') || []).find((a) => {
+      const h = (a.href || '').toLowerCase();
+      return h.includes('naukri.com') &&
+             !h.includes('recommendedjobs') &&
+             !/\/company-|\/reviews|ambitionbox|login|register/i.test(h);
+    });
+    if (anyJobAnchor?.href) return anyJobAnchor.href;
+
+    if (jobId && /^\d{6,16}$/.test(String(jobId))) {
+      const slug = String(title || 'job')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'job';
+      return `https://www.naukri.com/job-listings-${slug}-${jobId}`;
+    }
+
+    return window.location.href;
+  }
+
+  function getJobCardsOnPage() {
+    const cardSelectors = [
+      '.srp-jobtuple-wrapper',
+      'article.jobTuple',
+      'div.jobTuple',
+      'div.cust-job-tuple',
+      'div.tuple',
+      '[data-job-id]',
+      'div.list > article'
+    ];
+
+    for (const sel of cardSelectors) {
+      const found = Array.from(document.querySelectorAll(sel))
+        .filter(el => el.offsetWidth > 0 && el.offsetHeight > 0);
+      if (found.length > 0) {
+        return found.filter(el => !found.some(other => other !== el && other.contains(el)));
+      }
+    }
+
+    // Fallback for Naukri Recommended Jobs React variants with per-card checkboxes
+    if (isRecommendedJobsPage()) {
+      const checkboxes = Array.from(document.querySelectorAll('input[type="checkbox"], [role="checkbox"]'));
+      const derived = [];
+      for (const cb of checkboxes) {
+        const host = cb.closest('article, [data-job-id], [class*="tuple" i], [class*="jobCard" i], [class*="job-card" i], section > div > div');
+        if (!host || host.offsetWidth <= 0 || host.offsetHeight <= 0) continue;
+        const txt = (host.innerText || '').toLowerCase();
+        if (!/\b(\d+\s*-\s*\d+\s*yrs?|yrs?|fresher|reviews)\b/i.test(txt)) continue;
+        if (!derived.includes(host)) derived.push(host);
+      }
+      if (derived.length > 0) {
+        return derived.filter(el => !derived.some(other => other !== el && other.contains(el)));
+      }
+    }
+
+    return [];
   }
 
   // Synchronize clicked card with detail pane / drawer
@@ -559,28 +660,28 @@
     if (jobId) await persistProcessedJobId(jobId);
 
     // Extract Card Attributes (prefer full `title` attribute when visible text is truncated with `...`)
-    const titleEl = card.querySelector('a.title, [class*="title"], h2.title');
+    const titleEl = card.querySelector('a.title, .title, h2.title, p.title, [class*="title"]');
     const title = (titleEl?.getAttribute?.('title') || titleEl?.textContent || '').trim();
 
-    const compEl = card.querySelector('a.comp-name, .subTitle, [class*="comp-name"], .companyInfo a');
+    const compEl = card.querySelector('a.comp-name, .subTitle, [class*="comp-name" i], [class*="companyName" i], .companyInfo a, .companyInfo span:first-child');
     const company = (compEl?.getAttribute?.('title') || compEl?.textContent || '').trim();
 
-    const expEl = card.querySelector('.exp-wrap span.exp, li.experience span, .expwdth, span[class*="exp"], span.ni-job-tuple-icon-experience');
+    const expEl = card.querySelector('.exp-wrap span.exp, li.experience span, li.experience, .expwdth, span[class*="exp"], span.ni-job-tuple-icon-experience');
     const expText = (expEl?.textContent || '').trim();
 
-    const salEl = card.querySelector('.sal-wrap span.sal, li.salary span, .salwdth, span[class*="sal"], span.ni-job-tuple-icon-salary');
+    const salEl = card.querySelector('.sal-wrap span.sal, li.salary span, li.salary, .salwdth, span[class*="sal"], span.ni-job-tuple-icon-salary');
     const salaryText = (salEl?.textContent || '').trim();
 
-    const locEl = card.querySelector('.loc-wrap span.loc, li.location span, .locWdth, .locwdth, span[class*="loc"], span.ni-job-tuple-icon-location');
+    const locEl = card.querySelector('.loc-wrap span.loc, li.location span, li.location, .locWdth, .locwdth, span[class*="loc"], span.ni-job-tuple-icon-location');
     const location = (locEl?.textContent || '').trim();
 
-    const descEl = card.querySelector('.job-desc, div[class*="job-desc"], ul.tags-gt');
+    const descEl = card.querySelector('.job-desc, div[class*="job-desc" i], [class*="description" i], ul.tags-gt');
     const cardDesc = (descEl?.getAttribute?.('title') || descEl?.textContent || '').trim();
 
-    const postDayEl = card.querySelector('.job-post-day, [class*="job-post-day"]');
+    const postDayEl = card.querySelector('.job-post-day, [class*="job-post-day" i]');
     const postDayText = (postDayEl?.textContent || '').trim();
 
-    const jobUrl = titleEl?.href || window.location.href;
+    const jobUrl = extractJobUrl(card, titleEl, jobId, title);
 
     log(`🔍 Inspecting: "${title}" at "${company}" (${location})`, 'info');
 
@@ -912,9 +1013,265 @@
   }
 
   // ===========================================================================
+  // RECOMMENDED JOBS ("Jobs" TAB -> 6 RECOMMENDATION FEEDS)
+  // ===========================================================================
+  const RECOMMENDED_TABS = [
+    { key: 'applies', label: 'Applies', pattern: /^applies(?:\s*\(\s*\d+\s*\))?$/i },
+    { key: 'handpicked', label: 'Handpicked for you', pattern: /^handpicked(?:\s+for\s+you)?(?:\s*\(\s*\d+\s*\))?$/i },
+    { key: 'searches', label: 'Searches', pattern: /^searches(?:\s*\(\s*\d+\s*\))?$/i },
+    { key: 'profile', label: 'Profile', pattern: /^profile(?:\s*\(\s*\d+\s*\))?$/i },
+    { key: 'preferences', label: 'Preferences', pattern: /^preferences(?:\s*\(\s*\d+\s*\))?$/i },
+    { key: 'you_might_like', label: 'You might like', pattern: /^you\s+might\s+like(?:\s*\(\s*\d+\s*\))?$/i }
+  ];
+
+  function findRecommendedTabBar() {
+    const containers = Array.from(document.querySelectorAll('[role="tablist"], ul, nav, div'))
+      .filter((el) => {
+        if (el.offsetWidth <= 0 || el.offsetHeight <= 0 || el.offsetHeight > 160) return false;
+        if (el.closest('header, [class*="nI-gNb"]')) return false;
+        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt.length < 20 || txt.length > 350) return false;
+        let matches = 0;
+        if (/\bapplies\b/i.test(txt)) matches++;
+        if (/\bhandpicked\b/i.test(txt)) matches++;
+        if (/\bsearches\b/i.test(txt)) matches++;
+        if (/\bprofile\b/i.test(txt)) matches++;
+        if (/\bpreferences\b/i.test(txt)) matches++;
+        if (/\byou\s+might\s+like\b/i.test(txt)) matches++;
+        return matches >= 3;
+      });
+
+    if (containers.length === 0) return null;
+    // Pick the innermost/smallest matching container so it never includes outer sections
+    return containers.find(c => !containers.some(other => other !== c && c.contains(other))) || containers[containers.length - 1];
+  }
+
+  function findRecommendedTabElement(tabDef, tabBar) {
+    const scope = tabBar || document;
+    const candidates = Array.from(scope.querySelectorAll('[role="tab"], button, a, li, div, span'))
+      .filter((el) => {
+        if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
+        if (!tabBar && el.closest('header, [class*="nI-gNb"], .srp-jobtuple-wrapper, article.jobTuple, .jobTuple, [data-job-id]')) {
+          return false;
+        }
+        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        return txt.length > 0 && txt.length <= 45 && tabDef.pattern.test(txt);
+      });
+
+    if (candidates.length === 0) return null;
+    // Prefer deepest element matching exact label (avoid container wrappers)
+    const leaf = candidates.find(c => !candidates.some(other => other !== c && c.contains(other)));
+    return leaf || candidates[candidates.length - 1];
+  }
+
+  function getFirstCardSignature() {
+    const cards = getJobCardsOnPage();
+    if (!cards.length) return '';
+    const first = cards[0];
+    const id = extractJobId(first) || '';
+    const t = (first.querySelector('a.title, .title, [class*="title"]')?.textContent || '').trim();
+    return `${cards.length}|${id}|${t}`;
+  }
+
+  async function runRecommendedJobsSession() {
+    if (isRunning) return;
+    isRunning = true;
+    isHalted = false;
+
+    await loadProcessedJobIds();
+
+    const data = await chrome.storage.local.get(['autoApplySession', 'userProfile']);
+    const session = data.autoApplySession;
+    const profile = data.userProfile || {};
+
+    if (!session || !session.isRunning || session.isPaused) {
+      isRunning = false;
+      return;
+    }
+
+    const settings = session.settings || {};
+    const maxJobs = settings.maxJobsPerSession || 25;
+    const targetQuery = settings.targetJobQuery || 'Data Analyst, MIS Analyst, BI Analyst';
+
+    log('🧭 Recommended Jobs page loaded! Waiting for recommendation tabs...', 'info');
+
+    // Wait up to 9s for Recommended Jobs tab bar or job cards to hydrate
+    const hydrateStart = Date.now();
+    let tabBar = null;
+    while (Date.now() - hydrateStart < 9000) {
+      if (isHalted) {
+        isRunning = false;
+        return;
+      }
+      tabBar = findRecommendedTabBar();
+      if (tabBar && getJobCardsOnPage().length > 0) break;
+      await sleep(350);
+    }
+
+    const startTabIndex = Math.max(0, Math.min(session.recommendedTabIndex || 0, RECOMMENDED_TABS.length - 1));
+
+    for (let tabIdx = startTabIndex; tabIdx < RECOMMENDED_TABS.length; tabIdx++) {
+      if (isHalted) break;
+
+      const capData = await chrome.storage.local.get(['autoApplySession']);
+      const curApplied = capData.autoApplySession?.stats?.applied || 0;
+      if (curApplied >= maxJobs) {
+        log(`🎯 Target reached: Applied to ${curApplied} jobs! Completing session.`, 'success');
+        playAudioChime();
+        chrome.runtime.sendMessage({ action: 'SESSION_COMPLETED' }).catch(() => {});
+        updateFloatingPill(`Done! Applied to ${curApplied} jobs.`, true);
+        isRunning = false;
+        return;
+      }
+
+      const tabDef = RECOMMENDED_TABS[tabIdx];
+      tabBar = findRecommendedTabBar();
+      const tabEl = findRecommendedTabElement(tabDef, tabBar);
+
+      if (!tabEl) {
+        log(`ℹ️ Recommended tab "${tabDef.label}" not found on page. Moving to next tab...`, 'info');
+        continue;
+      }
+
+      const tabLabel = (tabEl.innerText || tabEl.textContent || tabDef.label).replace(/\s+/g, ' ').trim();
+      const countMatch = tabLabel.match(/\((\d+)\)/);
+      if (countMatch && Number(countMatch[1]) === 0) {
+        log(`⏭️ Skipping "${tabLabel}" (0 jobs listed).`, 'info');
+        continue;
+      }
+
+      const prevSig = getFirstCardSignature();
+      const isAlreadySelected =
+        tabEl.getAttribute('aria-selected') === 'true' ||
+        /active|selected|current/i.test(String(tabEl.className || ''));
+
+      log(`📑 Switching to Recommended tab (${tabIdx + 1}/${RECOMMENDED_TABS.length}): "${tabLabel}"...`, 'info');
+
+      if (!isAlreadySelected || tabIdx > startTabIndex) {
+        tabEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (window.NaukriFormFiller?.triggerHumanClick) {
+          window.NaukriFormFiller.triggerHumanClick(tabEl);
+        } else if (typeof tabEl.click === 'function') {
+          tabEl.click();
+        }
+        await sleep(500);
+
+        // Wait up to 4.5s for tab content to update / shimmer to clear
+        const tabLoadStart = Date.now();
+        while (Date.now() - tabLoadStart < 4500) {
+          if (isHalted) break;
+          const shimmer = document.querySelector('[class*="shimmer" i], [class*="loader" i], [class*="spinner" i]');
+          const curSig = getFirstCardSignature();
+          if (curSig && curSig !== prevSig && !shimmer) {
+            await sleep(450);
+            break;
+          }
+          if (!shimmer && curSig && Date.now() - tabLoadStart >= 1800) {
+            break;
+          }
+          await sleep(300);
+        }
+      } else {
+        await sleep(600);
+      }
+
+      const visitedCardsInTab = new WeakSet();
+      const MAX_SCROLL_PASSES = 15;
+
+      for (let pass = 0; pass < MAX_SCROLL_PASSES; pass++) {
+        if (isHalted) break;
+
+        const cards = getJobCardsOnPage();
+        const unseen = cards.filter(c => !visitedCardsInTab.has(c));
+
+        if (pass === 0 && cards.length === 0) {
+          log(`ℹ️ No job cards shown under "${tabLabel}". Moving to next tab.`, 'info');
+          break;
+        }
+
+        for (const card of unseen) {
+          if (isHalted) break;
+          visitedCardsInTab.add(card);
+
+          const curData = await chrome.storage.local.get(['autoApplySession']);
+          const totalApplied = curData.autoApplySession?.stats?.applied || 0;
+          if (totalApplied >= maxJobs) {
+            log(`🎯 Target reached: Applied to ${totalApplied} jobs! Completing session.`, 'success');
+            playAudioChime();
+            chrome.runtime.sendMessage({ action: 'SESSION_COMPLETED' }).catch(() => {});
+            updateFloatingPill(`Done! Applied to ${totalApplied} jobs.`, true);
+            isRunning = false;
+            return;
+          }
+
+          try {
+            const result = await processJobTuple(card, profile, settings, targetQuery);
+            if (result !== 'already_processed') {
+              await humanDelay(settings.stepDelayMs || 1200);
+            }
+          } catch (cardErr) {
+            console.error('[Applier] Error processing recommended card:', cardErr);
+            log('⚠️ Skipping recommended card due to DOM parsing error. Continuing...', 'warning');
+          }
+        }
+
+        if (isHalted) break;
+
+        // Scroll down or click Load More / Next inside this tab to fetch any remaining cards
+        try {
+          window.scrollTo({ top: document.body.scrollHeight - 250, behavior: 'smooth' });
+        } catch (_) {}
+        await sleep(1400);
+
+        let moreCardsAppeared = getJobCardsOnPage().some(c => !visitedCardsInTab.has(c));
+        if (!moreCardsAppeared) {
+          const loadMoreBtn = Array.from(document.querySelectorAll('button, a')).find((el) => {
+            if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
+            if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true') return false;
+            if (el.closest('header, nav, .srp-jobtuple-wrapper, article.jobTuple, .jobTuple, [data-job-id]')) return false;
+            const txt = (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            return /^(load\s*more|show\s*more|view\s*more|next(?:\s*page)?(?:\s*[›»>])?)$/.test(txt);
+          });
+          if (loadMoreBtn) {
+            const beforeCount = getJobCardsOnPage().length;
+            window.NaukriFormFiller?.triggerHumanClick(loadMoreBtn);
+            await sleep(1800);
+            const afterCards = getJobCardsOnPage();
+            moreCardsAppeared = afterCards.length > beforeCount || afterCards.some(c => !visitedCardsInTab.has(c));
+          }
+        }
+
+        if (!moreCardsAppeared) break;
+      }
+
+      // Persist progress so pause/resume continues from the next tab
+      try {
+        const sData = await chrome.storage.local.get(['autoApplySession']);
+        if (sData?.autoApplySession) {
+          sData.autoApplySession.recommendedTabIndex = tabIdx + 1;
+          await chrome.storage.local.set({ autoApplySession: sData.autoApplySession });
+        }
+      } catch (_) {}
+    }
+
+    if (isHalted) {
+      isRunning = false;
+      return;
+    }
+
+    log('🎉 Finished scanning all 6 Recommended Jobs tabs! Completing session...', 'success');
+    chrome.runtime.sendMessage({ action: 'RECOMMENDED_JOBS_FINISHED' }).catch(() => {});
+    updateFloatingPill('🎉 Search & Recommended Jobs Finished!', true);
+    isRunning = false;
+  }
+
+  // ===========================================================================
   // MAIN CRAWLER LOOP
   // ===========================================================================
   async function runCrawlSession() {
+    if (isRecommendedJobsPage()) {
+      return runRecommendedJobsSession();
+    }
     if (isRunning) return;
     isRunning = true;
     isHalted = false;
@@ -936,23 +1293,12 @@
 
     // Wait up to 8s for React SPA to mount job cards in the DOM
     async function waitForJobCards(maxWaitMs = 8000) {
-      const cardSelectors = [
-        '.srp-jobtuple-wrapper',
-        'article.jobTuple',
-        'div.cust-job-tuple',
-        'div.tuple',
-        'div[data-job-id]',
-        'div.list > article'
-      ];
-
       const start = Date.now();
       while (Date.now() - start < maxWaitMs) {
         if (isHalted) return [];
 
-        for (const sel of cardSelectors) {
-          const found = Array.from(document.querySelectorAll(sel));
-          if (found.length > 0) return found;
-        }
+        const found = getJobCardsOnPage();
+        if (found.length > 0) return found;
 
         const bodyText = (document.body?.innerText || '').toLowerCase();
         if (bodyText.includes('no jobs found') || bodyText.includes('0 job vacancies') || bodyText.includes('no results found')) {
@@ -978,7 +1324,7 @@
 
     if (cards.length === 0) {
       log('ℹ️ No job cards found on this page. Concluding query without jumping pages.', 'info');
-      chrome.runtime.sendMessage({ action: 'QUERY_RESULTS_FINISHED' }).catch(() => {});
+      chrome.runtime.sendMessage({ action: 'QUERY_RESULTS_FINISHED', recommendedJobsUrl: findHeaderJobsUrl() }).catch(() => {});
       updateFloatingPill('Queue query completed.', true);
       isRunning = false;
       return;
@@ -1147,13 +1493,13 @@
         window.location.href = fullNextUrl;
       } else {
         log('Next page transition did not update listings. Concluding query.', 'info');
-        chrome.runtime.sendMessage({ action: 'QUERY_RESULTS_FINISHED' }).catch(() => {});
+        chrome.runtime.sendMessage({ action: 'QUERY_RESULTS_FINISHED', recommendedJobsUrl: findHeaderJobsUrl() }).catch(() => {});
         updateFloatingPill('Queue query completed.', true);
         isRunning = false;
       }
     } else {
       log('No more pages for current search query. Notifying queue worker...', 'info');
-      chrome.runtime.sendMessage({ action: 'QUERY_RESULTS_FINISHED' }).catch(() => {});
+      chrome.runtime.sendMessage({ action: 'QUERY_RESULTS_FINISHED', recommendedJobsUrl: findHeaderJobsUrl() }).catch(() => {});
       updateFloatingPill('Queue query completed.', true);
       isRunning = false;
     }

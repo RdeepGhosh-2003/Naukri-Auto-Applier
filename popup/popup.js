@@ -40,6 +40,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const ruleSaveContact = document.getElementById('rule-save-contact');
   const ruleBlockSpam = document.getElementById('rule-block-spam');
   const ruleTitleRelevance = document.getElementById('rule-title-relevance');
+  const ruleRecommendedJobs = document.getElementById('rule-recommended-jobs');
   const rulePauseUnanswered = document.getElementById('rule-pause-unanswered');
   const ruleDelay = document.getElementById('rule-delay');
   const ruleMaxJobs = document.getElementById('rule-max-jobs');
@@ -196,6 +197,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     ruleSaveContact.checked = r.saveContactJobs !== false;
     ruleBlockSpam.checked = r.blockAiSpam !== false;
     ruleTitleRelevance.checked = r.matchTitleRelevance !== false;
+    if (ruleRecommendedJobs) ruleRecommendedJobs.checked = r.scanRecommendedJobs !== false;
     rulePauseUnanswered.checked = r.openManualTab !== undefined ? Boolean(r.openManualTab) : true;
     ruleDelay.value = r.stepDelayMs || 1200;
     ruleMaxJobs.value = r.maxJobsPerSession || 25;
@@ -462,6 +464,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     prof.autoApplierSettings.saveContactJobs = ruleSaveContact.checked;
     prof.autoApplierSettings.blockAiSpam = ruleBlockSpam.checked;
     prof.autoApplierSettings.matchTitleRelevance = ruleTitleRelevance.checked;
+    prof.autoApplierSettings.scanRecommendedJobs = ruleRecommendedJobs ? ruleRecommendedJobs.checked : true;
     prof.autoApplierSettings.openManualTab = rulePauseUnanswered.checked;
     prof.autoApplierSettings.pauseOnUnansweredQuestions = false;
     prof.autoApplierSettings.stepDelayMs = parseInt(ruleDelay.value, 10) || 1200;
@@ -503,11 +506,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       ruleSalary.value = d.minMonthlySalary ?? 25000;
       ruleUnlistedExp.value = d.unlistedExpAction || 'apply';
       ruleBlacklist.value = d.blacklistKeywords || 'intern, unpaid, bpo, telecaller, tele caller, voice process, uk shift, us shift, faculty, teaching, night shift';
-      ruleCompanyBlacklist.value = d.blockedCompanies || 'TeamLease, Quess Corp, Crossing Hurdles, Outlier, Remotasks, Adecco, Randstad';
+      ruleCompanyBlacklist.value = d.blockedCompanies || 'TeamLease, Quess Corp, Crossing Hurdles, Outlier, Remotasks, Adecco, Randstad, Clifyx';
       ruleStrictLocation.checked = true;
       ruleSaveContact.checked = true;
       ruleBlockSpam.checked = true;
       ruleTitleRelevance.checked = true;
+      if (ruleRecommendedJobs) ruleRecommendedJobs.checked = true;
       rulePauseUnanswered.checked = true;
       ruleDelay.value = d.stepDelayMs || 1200;
       ruleMaxJobs.value = d.maxJobsPerSession || 25;
