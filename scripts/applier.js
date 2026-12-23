@@ -117,7 +117,90 @@
     return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  // Unified floating in-page status pill (Anchored to bottom-left to NEVER obstruct right-side drawer/chatbot)
+  // Unified left-docked vertical controller & live log panel (never overlaps right drawer or center job cards)
+  let pillActivityLogs = [];
+  let pillStats = { scanned: 0, applied: 0, saved: 0, skipped: 0 };
+  let pillCollapsed = false;
+  let pillActionHandler = null;
+  let pillDoneTimer = null;
+  let pillStorageSynced = false;
+
+  function ensurePillStorageSync() {
+    if (pillStorageSynced) return;
+    pillStorageSynced = true;
+    try {
+      chrome.storage.local.get(['autoApplySession', 'sessionLogs'], (data) => {
+        if (data?.autoApplySession?.stats) {
+          pillStats = { ...pillStats, ...data.autoApplySession.stats };
+        }
+        if (Array.isArray(data?.sessionLogs) && data.sessionLogs.length > 0 && pillActivityLogs.length === 0) {
+          pillActivityLogs = data.sessionLogs.slice(-80);
+        }
+        refreshPillMetricsAndLogs();
+      });
+
+      if (chrome.storage?.onChanged) {
+        chrome.storage.onChanged.addListener((changes, area) => {
+          if (area !== 'local') return;
+          if (changes.autoApplySession?.newValue?.stats) {
+            pillStats = { ...pillStats, ...changes.autoApplySession.newValue.stats };
+          }
+          if (Array.isArray(changes.sessionLogs?.newValue)) {
+            pillActivityLogs = changes.sessionLogs.newValue.slice(-80);
+          }
+          refreshPillMetricsAndLogs();
+        });
+      }
+    } catch (_) {}
+  }
+
+  function refreshPillMetricsAndLogs() {
+    const pill = document.getElementById('naukri-auto-applier-pill');
+    if (!pill) return;
+
+    const sEl = pill.querySelector('#naukri-pill-stat-scanned');
+    const aEl = pill.querySelector('#naukri-pill-stat-applied');
+    const svEl = pill.querySelector('#naukri-pill-stat-saved');
+    const skEl = pill.querySelector('#naukri-pill-stat-skipped');
+    if (sEl) sEl.textContent = String(pillStats.scanned || 0);
+    if (aEl) aEl.textContent = String(pillStats.applied || 0);
+    if (svEl) svEl.textContent = String(pillStats.saved || 0);
+    if (skEl) skEl.textContent = String(pillStats.skipped || 0);
+
+    const logsEl = pill.querySelector('#naukri-pill-logs');
+    if (logsEl) {
+      const logColors = {
+        success: '#34d399',
+        warning: '#fbbf24',
+        error: '#f87171',
+        info: '#cbd5e1'
+      };
+      if (pillActivityLogs.length === 0) {
+        logsEl.innerHTML = '<div style="color:#64748b;font-size:11px;">Waiting for crawler activity...</div>';
+      } else {
+        logsEl.innerHTML = pillActivityLogs.slice(-80).map((entry) => {
+          const color = logColors[entry.type] || '#cbd5e1';
+          const ts = entry.timestamp ? `<span style="color:#64748b;margin-right:4px;">[${escapeHtml(entry.timestamp)}]</span>` : '';
+          return `<div style="color:${color};font-size:11px;line-height:1.38;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.05);word-break:break-word;">${ts}${escapeHtml(entry.message || '')}</div>`;
+        }).join('');
+        logsEl.scrollTop = logsEl.scrollHeight;
+      }
+    }
+  }
+
+  function applyPillPanelLayout(pill) {
+    if (!pill) return;
+    if (pillCollapsed) {
+      pill.style.cssText = 'position: fixed; bottom: 16px; left: 12px; width: 252px; z-index: 2147483647; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; pointer-events: auto;';
+    } else {
+      pill.style.cssText = 'position: fixed; top: 72px; bottom: 12px; left: 12px; width: 252px; max-height: calc(100vh - 84px); z-index: 2147483647; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; pointer-events: auto; display: flex; flex-direction: column;';
+    }
+    const bodyEl = pill.querySelector('#naukri-pill-body');
+    const toggleBtn = pill.querySelector('#naukri-pill-toggle-btn');
+    if (bodyEl) bodyEl.style.display = pillCollapsed ? 'none' : 'flex';
+    if (toggleBtn) toggleBtn.textContent = pillCollapsed ? '⬆ Expand' : '⬇';
+  }
+
   function updateFloatingPill(text, options = {}) {
     const isDone = typeof options === 'boolean' ? options : Boolean(options.isDone);
     const status = options.status || (isDone ? 'success' : 'running');
@@ -127,20 +210,16 @@
       ? Boolean(options.showPause)
       : (!isDone && showStop && !actionButton && status === 'running');
 
+    if (pillDoneTimer) {
+      clearTimeout(pillDoneTimer);
+      pillDoneTimer = null;
+    }
+
+    ensurePillStorageSync();
+
     // Clean up any legacy or duplicate buttons
     const oldBtn = document.getElementById('naukri-standalone-auto-apply-btn');
     if (oldBtn) oldBtn.remove();
-
-    let pill = document.getElementById('naukri-auto-applier-pill');
-    if (!pill) {
-      pill = document.createElement('div');
-      pill.id = 'naukri-auto-applier-pill';
-      pill.style.cssText = 'position: fixed; bottom: 24px; left: 24px; z-index: 2147483647; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; pointer-events: auto;';
-      document.body.appendChild(pill);
-    } else {
-      pill.style.left = '24px';
-      pill.style.right = 'auto';
-    }
 
     const dotColors = {
       running: '#10b981',
@@ -151,79 +230,127 @@
     };
     const dotColor = dotColors[status] || '#10b981';
 
-    let actionBtnHtml = '';
-    if (actionButton) {
-      const bg = actionButton.bg || '#059669';
-      actionBtnHtml = `<button id="naukri-pill-action-btn" style="background: ${bg}; color: white; border: none; border-radius: 14px; padding: 5px 12px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background 0.2s; white-space: nowrap;">${escapeHtml(actionButton.text)}</button>`;
-    }
+    let pill = document.getElementById('naukri-auto-applier-pill');
+    if (!pill || !pill.dataset.initialized) {
+      if (!pill) {
+        pill = document.createElement('div');
+        pill.id = 'naukri-auto-applier-pill';
+        document.body.appendChild(pill);
+      }
+      pill.dataset.initialized = 'true';
+      pill.innerHTML = `
+        <div style="background: rgba(15, 23, 42, 0.96); color: #f8fafc; border: 1px solid rgba(148,163,184,0.22); box-shadow: 0 12px 32px rgba(0,0,0,0.48); border-radius: 14px; padding: 10px 11px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; height: 100%; backdrop-filter: blur(10px); box-sizing: border-box;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-shrink: 0;">
+            <div style="display: flex; align-items: center; gap: 7px; min-width: 0;">
+              <span id="naukri-pill-dot" style="width: 9px; height: 9px; border-radius: 50%; background: ${dotColor}; box-shadow: 0 0 10px ${dotColor}; display: inline-block; flex-shrink: 0;"></span>
+              <span style="font-weight: 700; font-size: 12px; color: #f8fafc; white-space: nowrap;">Naukri Auto</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 4px;">
+              <button id="naukri-pill-toggle-btn" title="Collapse/Expand panel" style="background: #1e293b; color: #cbd5e1; border: 1px solid rgba(148,163,184,0.25); border-radius: 8px; padding: 3px 7px; font-size: 11px; font-weight: 700; cursor: pointer;">⬇</button>
+              <button id="naukri-pill-close-btn" title="Dismiss" style="display: none; background: #334155; color: #e2e8f0; border: none; border-radius: 8px; padding: 3px 8px; font-size: 11px; font-weight: 700; cursor: pointer;">✕</button>
+            </div>
+          </div>
 
-    let pauseBtnHtml = '';
-    if (showPause) {
-      pauseBtnHtml = `<button id="naukri-pill-pause-btn" style="background: #d97706; color: white; border: none; border-radius: 14px; padding: 4px 12px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background 0.2s; white-space: nowrap;">⏸ Pause</button>`;
-    }
+          <div id="naukri-pill-controls" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0;">
+            <button id="naukri-pill-action-btn" style="display: none; flex: 1; background: #10b981; color: white; border: none; border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;"></button>
+            <button id="naukri-pill-pause-btn" style="display: none; flex: 1; background: #d97706; color: white; border: none; border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;">⏸ Pause</button>
+            <button id="naukri-pill-stop-btn" style="display: none; flex: 1; background: #ef4444; color: white; border: none; border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;">⏹ Stop</button>
+          </div>
 
-    let resumeBtnHtml = `<button id="naukri-pill-resume-btn" style="display: none; background: #10b981; color: white; border: none; border-radius: 14px; padding: 4px 12px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background 0.2s;">▶ Resume</button>`;
+          <div id="naukri-pill-text" style="background: rgba(30, 41, 59, 0.9); border: 1px solid rgba(148,163,184,0.16); border-radius: 8px; padding: 7px 9px; font-size: 12px; font-weight: 600; color: #f1f5f9; line-height: 1.35; word-break: break-word; flex-shrink: 0;"></div>
 
-    let stopOrCloseHtml = '';
-    if (showStop) {
-      stopOrCloseHtml = `<button id="naukri-pill-stop-btn" style="background: #ef4444; color: white; border: none; border-radius: 14px; padding: 4px 12px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background 0.2s;">⏹ Stop</button>`;
-    } else {
-      stopOrCloseHtml = `<button id="naukri-pill-close-btn" style="background: #334155; color: #94a3b8; border: none; border-radius: 14px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer; transition: background 0.2s;">✕</button>`;
-    }
+          <div id="naukri-pill-body" style="display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0;">
+            <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; flex-shrink: 0;">
+              <div style="background: rgba(30,41,59,0.75); border-radius: 7px; padding: 4px 2px; text-align: center;">
+                <div style="font-size: 9px; color: #94a3b8; text-transform: uppercase;">Scan</div>
+                <div id="naukri-pill-stat-scanned" style="font-size: 12px; font-weight: 700; color: #e2e8f0;">0</div>
+              </div>
+              <div style="background: rgba(16,185,129,0.14); border-radius: 7px; padding: 4px 2px; text-align: center;">
+                <div style="font-size: 9px; color: #6ee7b7; text-transform: uppercase;">Appl</div>
+                <div id="naukri-pill-stat-applied" style="font-size: 12px; font-weight: 700; color: #34d399;">0</div>
+              </div>
+              <div style="background: rgba(245,158,11,0.14); border-radius: 7px; padding: 4px 2px; text-align: center;">
+                <div style="font-size: 9px; color: #fcd34d; text-transform: uppercase;">Save</div>
+                <div id="naukri-pill-stat-saved" style="font-size: 12px; font-weight: 700; color: #fbbf24;">0</div>
+              </div>
+              <div style="background: rgba(100,116,139,0.18); border-radius: 7px; padding: 4px 2px; text-align: center;">
+                <div style="font-size: 9px; color: #cbd5e1; text-transform: uppercase;">Skip</div>
+                <div id="naukri-pill-stat-skipped" style="font-size: 12px; font-weight: 700; color: #cbd5e1;">0</div>
+              </div>
+            </div>
 
-    pill.innerHTML = `
-      <div style="background: #0f172a; color: #f8fafc; border: 1px solid rgba(255,255,255,0.14); box-shadow: 0 10px 30px rgba(0,0,0,0.5); border-radius: 30px; padding: 8px 16px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 10px; backdrop-filter: blur(10px);">
-        <span id="naukri-pill-dot" style="width: 9px; height: 9px; border-radius: 50%; background: ${dotColor}; box-shadow: 0 0 10px ${dotColor}; display: inline-block; flex-shrink: 0;"></span>
-        <span id="naukri-pill-text" style="max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(text)}</span>
-        ${actionBtnHtml}
-        ${pauseBtnHtml}
-        ${resumeBtnHtml}
-        ${stopOrCloseHtml}
-      </div>
-    `;
+            <div style="font-size: 10px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; color: #94a3b8; flex-shrink: 0;">Live Activity Log</div>
+            <div id="naukri-pill-logs" style="flex: 1; min-height: 0; overflow-y: auto; background: rgba(2, 6, 23, 0.55); border: 1px solid rgba(148,163,184,0.12); border-radius: 8px; padding: 6px 8px;"></div>
+          </div>
+        </div>
+      `;
 
-    // Event handlers
-    const pauseBtn = pill.querySelector('#naukri-pill-pause-btn');
-    if (pauseBtn) {
-      pauseBtn.addEventListener('click', () => {
+      pill.querySelector('#naukri-pill-toggle-btn')?.addEventListener('click', () => {
+        pillCollapsed = !pillCollapsed;
+        applyPillPanelLayout(pill);
+      });
+
+      pill.querySelector('#naukri-pill-pause-btn')?.addEventListener('click', () => {
         isHalted = true;
         isRunning = false;
         showPausedFloatingPill();
         chrome.runtime.sendMessage({ action: 'PAUSE_AUTO_APPLY' }).catch(() => {});
       });
-    }
 
-    const stopBtn = pill.querySelector('#naukri-pill-stop-btn');
-    if (stopBtn) {
-      stopBtn.addEventListener('click', () => {
+      pill.querySelector('#naukri-pill-stop-btn')?.addEventListener('click', () => {
         isHalted = true;
+        isRunning = false;
         chrome.runtime.sendMessage({ action: 'STOP_AUTO_APPLY' }).catch(() => {});
         pill.remove();
       });
-    }
 
-    const closeBtn = pill.querySelector('#naukri-pill-close-btn');
-    if (closeBtn) {
-      closeBtn.addEventListener('click', () => pill.remove());
-    }
+      pill.querySelector('#naukri-pill-close-btn')?.addEventListener('click', () => pill.remove());
 
-    const resumeBtn = pill.querySelector('#naukri-pill-resume-btn');
-    if (resumeBtn) {
-      resumeBtn.addEventListener('click', () => {
-        window._naukriManualResume = true;
-        hideCaptchaPillNotice();
+      pill.querySelector('#naukri-pill-action-btn')?.addEventListener('click', () => {
+        if (typeof pillActionHandler === 'function') pillActionHandler();
       });
     }
 
-    const actionBtn = pill.querySelector('#naukri-pill-action-btn');
-    if (actionBtn && actionButton?.onClick) {
-      actionBtn.addEventListener('click', actionButton.onClick);
+    applyPillPanelLayout(pill);
+
+    const dotEl = pill.querySelector('#naukri-pill-dot');
+    if (dotEl) {
+      dotEl.style.background = dotColor;
+      dotEl.style.boxShadow = `0 0 10px ${dotColor}`;
     }
 
+    const textEl = pill.querySelector('#naukri-pill-text');
+    if (textEl) textEl.textContent = text;
+
+    const actionBtnEl = pill.querySelector('#naukri-pill-action-btn');
+    if (actionBtnEl) {
+      if (actionButton) {
+        actionBtnEl.style.display = 'inline-block';
+        actionBtnEl.style.background = actionButton.bg || '#10b981';
+        actionBtnEl.textContent = actionButton.text;
+        pillActionHandler = actionButton.onClick || null;
+      } else {
+        actionBtnEl.style.display = 'none';
+        pillActionHandler = null;
+      }
+    }
+
+    const pauseBtnEl = pill.querySelector('#naukri-pill-pause-btn');
+    if (pauseBtnEl) pauseBtnEl.style.display = showPause ? 'inline-block' : 'none';
+
+    const stopBtnEl = pill.querySelector('#naukri-pill-stop-btn');
+    if (stopBtnEl) stopBtnEl.style.display = showStop ? 'inline-block' : 'none';
+
+    const closeBtnEl = pill.querySelector('#naukri-pill-close-btn');
+    if (closeBtnEl) closeBtnEl.style.display = showStop ? 'none' : 'inline-block';
+
+    refreshPillMetricsAndLogs();
+
     if (isDone) {
-      setTimeout(() => {
-        if (pill && pill.parentNode) pill.remove();
-      }, 5000);
+      pillDoneTimer = setTimeout(() => {
+        const cur = document.getElementById('naukri-auto-applier-pill');
+        if (cur && cur.parentNode) cur.remove();
+      }, 6000);
     }
   }
 
@@ -291,8 +418,18 @@
 
   function log(message, type = 'info') {
     console.log(`[Naukri Auto-Applier] ${message}`);
+    pillActivityLogs.push({
+      timestamp: new Date().toLocaleTimeString(),
+      message,
+      type
+    });
+    if (pillActivityLogs.length > 80) pillActivityLogs = pillActivityLogs.slice(-80);
     chrome.runtime.sendMessage({ action: 'APPEND_LOG', message, logType: type }).catch(() => {});
-    if (isRunning && !isHalted) updateFloatingPill(message.slice(0, 52));
+    if (isRunning && !isHalted) {
+      updateFloatingPill(message);
+    } else {
+      refreshPillMetricsAndLogs();
+    }
   }
 
   function isRecommendedJobsPage() {

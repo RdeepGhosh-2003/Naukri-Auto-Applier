@@ -28,7 +28,24 @@
   box-shadow: 0 4px 14px rgba(5, 150, 105, 0.2) !important;
 }
 
-/* Floating status pill */
+/* Floating left-docked live activity panel */
+#naukri-auto-applier-pill button {
+  transition: filter 0.15s ease, opacity 0.15s ease;
+}
+
 #naukri-auto-applier-pill button:hover {
-  background: #dc2626 !important;
+  filter: brightness(1.12);
+}
+
+#naukri-pill-logs::-webkit-scrollbar {
+  width: 5px;
+}
+
+#naukri-pill-logs::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+#naukri-pill-logs::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 4px;
 }
