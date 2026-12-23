@@ -123,6 +123,9 @@
     const status = options.status || (isDone ? 'success' : 'running');
     const actionButton = options.actionButton || null;
     const showStop = options.showStop !== false && !isDone;
+    const showPause = options.showPause !== undefined
+      ? Boolean(options.showPause)
+      : (!isDone && showStop && !actionButton && status === 'running');
 
     // Clean up any legacy or duplicate buttons
     const oldBtn = document.getElementById('naukri-standalone-auto-apply-btn');
@@ -154,6 +157,11 @@
       actionBtnHtml = `<button id="naukri-pill-action-btn" style="background: ${bg}; color: white; border: none; border-radius: 14px; padding: 5px 12px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background 0.2s; white-space: nowrap;">${escapeHtml(actionButton.text)}</button>`;
     }
 
+    let pauseBtnHtml = '';
+    if (showPause) {
+      pauseBtnHtml = `<button id="naukri-pill-pause-btn" style="background: #d97706; color: white; border: none; border-radius: 14px; padding: 4px 12px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background 0.2s; white-space: nowrap;">⏸ Pause</button>`;
+    }
+
     let resumeBtnHtml = `<button id="naukri-pill-resume-btn" style="display: none; background: #10b981; color: white; border: none; border-radius: 14px; padding: 4px 12px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background 0.2s;">▶ Resume</button>`;
 
     let stopOrCloseHtml = '';
@@ -168,12 +176,23 @@
         <span id="naukri-pill-dot" style="width: 9px; height: 9px; border-radius: 50%; background: ${dotColor}; box-shadow: 0 0 10px ${dotColor}; display: inline-block; flex-shrink: 0;"></span>
         <span id="naukri-pill-text" style="max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(text)}</span>
         ${actionBtnHtml}
+        ${pauseBtnHtml}
         ${resumeBtnHtml}
         ${stopOrCloseHtml}
       </div>
     `;
 
     // Event handlers
+    const pauseBtn = pill.querySelector('#naukri-pill-pause-btn');
+    if (pauseBtn) {
+      pauseBtn.addEventListener('click', () => {
+        isHalted = true;
+        isRunning = false;
+        showPausedFloatingPill();
+        chrome.runtime.sendMessage({ action: 'PAUSE_AUTO_APPLY' }).catch(() => {});
+      });
+    }
+
     const stopBtn = pill.querySelector('#naukri-pill-stop-btn');
     if (stopBtn) {
       stopBtn.addEventListener('click', () => {
@@ -208,9 +227,26 @@
     }
   }
 
+  function showPausedFloatingPill() {
+    updateFloatingPill('⏸ Auto-Apply Paused — click Resume to continue.', {
+      status: 'warning',
+      showPause: false,
+      showStop: true,
+      actionButton: {
+        text: '▶ Resume',
+        bg: '#10b981',
+        onClick: () => {
+          chrome.runtime.sendMessage({ action: 'RESUME_AUTO_APPLY' }).catch(() => {});
+        }
+      }
+    });
+  }
+
   function showCaptchaPillNotice() {
+    window._naukriCaptchaPaused = true;
     updateFloatingPill('⚠️ CAPTCHA detected! Solve it or click Resume.', {
       status: 'warning',
+      showPause: false,
       actionButton: {
         text: '▶ Resume',
         bg: '#10b981',
@@ -224,8 +260,11 @@
   }
 
   function hideCaptchaPillNotice() {
-    updateFloatingPill('✅ CAPTCHA cleared! Continuing...', {
+    const wasCaptcha = Boolean(window._naukriCaptchaPaused);
+    window._naukriCaptchaPaused = false;
+    updateFloatingPill(wasCaptcha ? '✅ CAPTCHA cleared! Continuing...' : '▶️ Resuming Auto-Apply...', {
       status: 'success',
+      showPause: true,
       showStop: true
     });
   }
@@ -253,7 +292,7 @@
   function log(message, type = 'info') {
     console.log(`[Naukri Auto-Applier] ${message}`);
     chrome.runtime.sendMessage({ action: 'APPEND_LOG', message, logType: type }).catch(() => {});
-    if (isRunning) updateFloatingPill(message.slice(0, 52));
+    if (isRunning && !isHalted) updateFloatingPill(message.slice(0, 52));
   }
 
   function isRecommendedJobsPage() {
@@ -1517,6 +1556,14 @@
       return true;
     }
 
+    if (request.action === 'PAUSE_ENGINE') {
+      isHalted = true;
+      isRunning = false;
+      showPausedFloatingPill();
+      sendResponse({ status: 'paused' });
+      return true;
+    }
+
     if (request.action === 'SESSION_COMPLETED') {
       isHalted = true;
       isRunning = false;
@@ -2468,6 +2515,8 @@
       const ctx = await sendRuntimeMessage({ action: 'GET_TAB_CONTEXT' });
       if (ctx?.isCrawlTab) {
         runCrawlSession();
+      } else if (ctx?.session?.isRunning && ctx?.session?.isPaused && ctx?.tabId && ctx?.session?.tabId === ctx?.tabId) {
+        showPausedFloatingPill();
       }
     }, 1500);
   }

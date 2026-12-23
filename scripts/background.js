@@ -339,7 +339,7 @@ async function handlePauseAutoApply() {
   chrome.runtime.sendMessage({ action: 'SESSION_PAUSED', session }).catch(() => {});
 
   if (session.tabId) {
-    chrome.tabs.sendMessage(session.tabId, { action: 'HALT_ENGINE' }).catch(() => {});
+    chrome.tabs.sendMessage(session.tabId, { action: 'PAUSE_ENGINE' }).catch(() => {});
   }
 
   return { success: true, session };
