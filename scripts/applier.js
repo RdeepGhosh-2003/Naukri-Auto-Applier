@@ -857,6 +857,19 @@
     const postDayEl = card.querySelector('.job-post-day, [class*="job-post-day" i]');
     const postDayText = (postDayEl?.textContent || '').trim();
 
+    const attrTitlesText = Array.from(card.querySelectorAll('[title]'))
+      .map(el => el.getAttribute('title') || '')
+      .filter(Boolean)
+      .join(' ');
+    const cardRawText = (card.innerText || card.textContent || '').trim();
+    const companyCandidates = [
+      company,
+      ...Array.from(card.querySelectorAll('[class*="company" i], [class*="comp-name" i], [class*="posted" i], [class*="hiring" i], .subTitle'))
+        .map(el => (el.getAttribute?.('title') || el.textContent || '').trim())
+    ].filter(Boolean);
+    const postedByMatch = cardRawText.match(/(?:posted\s+by|hiring\s+by|recruiter\s*[:\-])\s+([^\n|•]{2,60})/i);
+    if (postedByMatch?.[1]) companyCandidates.push(postedByMatch[1].trim());
+
     const jobUrl = extractJobUrl(card, titleEl, jobId, title);
 
     log(`🔍 Inspecting: "${title}" at "${company}" (${location})`, 'info');
@@ -887,7 +900,7 @@
     // =========================================================================
     // RECRUITER CONTACT EXTRACTION (PHONE / GMAIL / CORPORATE EMAIL)
     // =========================================================================
-    const fullSnippet = `${title} \n ${company} \n ${cardDesc} \n ${card.innerText || ''}`;
+    const fullSnippet = `${title} \n ${company} \n ${cardDesc} \n ${attrTitlesText} \n ${cardRawText}`;
     const contactInfo = window.NaukriMatcher?.extractRecruiterContact(fullSnippet) || { hasContact: false };
 
     if (contactInfo.hasContact) {
@@ -936,10 +949,11 @@
       }
     }
 
-    // 3. Blocked Company List
+    // 3. Blocked Company / Consultancy List (check card company, subtitle & "Posted by" text)
     if (settings.blockedCompanies && window.NaukriMatcher) {
-      if (window.NaukriMatcher.isCompanyBlocked(company, settings.blockedCompanies)) {
-        log(`⏭️ Skipped (Blocked Company): "${company}"`, 'warning');
+      const matchedBlockedCo = companyCandidates.find(c => window.NaukriMatcher.isCompanyBlocked(c, settings.blockedCompanies));
+      if (matchedBlockedCo) {
+        log(`⏭️ Skipped (Blocked Company/Consultancy): "${matchedBlockedCo}"`, 'warning');
         await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'company' } });
         card.style.border = originalBorder;
         return 'skipped';
@@ -1381,9 +1395,11 @@
           }
 
           try {
-            const result = await processJobTuple(card, profile, settings, targetQuery);
+            const liveSettings = curData.autoApplySession?.settings || settings;
+            const liveQuery = liveSettings.targetJobQuery || targetQuery;
+            const result = await processJobTuple(card, profile, liveSettings, liveQuery);
             if (result !== 'already_processed') {
-              await humanDelay(settings.stepDelayMs || 1200);
+              await humanDelay(liveSettings.stepDelayMs || 1200);
             }
           } catch (cardErr) {
             console.error('[Applier] Error processing recommended card:', cardErr);
@@ -1525,10 +1541,11 @@
 
       const card = cards[i];
       try {
-        const result = await processJobTuple(card, profile, settings, activeQuery);
+        const liveSettings = curData.autoApplySession?.settings || settings;
+        const result = await processJobTuple(card, profile, liveSettings, activeQuery);
         if (result !== 'already_processed') {
           pageScannedCount++;
-          await humanDelay(settings.stepDelayMs || 1200);
+          await humanDelay(liveSettings.stepDelayMs || 1200);
         }
       } catch (cardErr) {
         console.error('[Applier] Error processing job card tuple:', cardErr);
@@ -1833,11 +1850,27 @@
     }
 
     try {
-    // Re-check full untruncated title, JD, location, experience, salary & freshness on auto child tabs
+    // Wait up to 3.5s for full JD body to hydrate before re-checking blacklist/company rules
     if (!isManual && window.NaukriMatcher) {
+      const jdWaitStart = Date.now();
+      while (Date.now() - jdWaitStart < 3500) {
+        if (isHalted) return finishDetail('skipped', 'halted', false);
+        const jdNode = document.querySelector('.styles_JDC__dang-inner-html__h0K4t, [class*="job-desc" i], section[class*="description" i], [class*="jd-description" i]');
+        if (jdNode && (jdNode.textContent || '').trim().length > 40) break;
+        await sleep(250);
+      }
+
       const fullDescEl = document.querySelector('.styles_JDC__dang-inner-html__h0K4t, [class*="job-desc" i], section[class*="description" i], [class*="jd-description" i]');
-      const fullJdText = (fullDescEl?.textContent || '').trim();
+      const fullJdText = (fullDescEl?.innerText || fullDescEl?.textContent || '').trim();
       const detailCheckText = `${title}\n${company}\n${location}\n${expText}\n${salaryText}\n${postedText}\n${fullJdText}`;
+
+      const detailCompanyCandidates = [
+        company,
+        ...Array.from(document.querySelectorAll('[class*="jd-header-comp-name" i], [class*="hiring-for" i], [class*="posted" i], a.comp-name, .comp-name, [class*="company-name" i], [class*="companyName" i]'))
+          .map(el => (el.getAttribute?.('title') || el.textContent || '').trim())
+      ].filter(Boolean);
+      const detailPostedBy = `${headerText}\n${postedText}`.match(/(?:posted\s+by|hiring\s+by|recruiter\s*[:\-])\s+([^\n|•]{2,60})/i);
+      if (detailPostedBy?.[1]) detailCompanyCandidates.push(detailPostedBy[1].trim());
 
       if (settings.blockAiSpam !== false) {
         const spamRes = window.NaukriMatcher.isAiGigSpam(title, company, fullJdText);
@@ -1859,10 +1892,13 @@
         }
       }
 
-      if (settings.blockedCompanies && window.NaukriMatcher.isCompanyBlocked(company, settings.blockedCompanies)) {
-        log(`⏭️ Skipped on details page (Blocked Company): "${company}"`, 'warning');
-        await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'company' } });
-        return finishDetail('skipped', 'company', false);
+      if (settings.blockedCompanies) {
+        const blockedDetailCo = detailCompanyCandidates.find(c => window.NaukriMatcher.isCompanyBlocked(c, settings.blockedCompanies));
+        if (blockedDetailCo) {
+          log(`⏭️ Skipped on details page (Blocked Company/Consultancy): "${blockedDetailCo}"`, 'warning');
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'company' } });
+          return finishDetail('skipped', 'company', false);
+        }
       }
 
       if (settings.strictLocation && settings.targetLocation && location) {

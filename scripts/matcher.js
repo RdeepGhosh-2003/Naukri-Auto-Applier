@@ -345,7 +345,7 @@
     return roles.some(role => checkSingleRoleTitleRelevance(title, role));
   }
 
-  // Negative Keywords Blacklist (Flexible separators, plurals for >=5 chars, strict word boundaries)
+  // Negative Keywords Blacklist (Flexible separators, stems/plurals, strict boundaries)
   function findBlacklistedKeyword(text, blacklistStr) {
     if (!text || !blacklistStr) return null;
     const normalized = normalizeText(text).toLowerCase();
@@ -357,20 +357,37 @@
 
     for (const token of tokens) {
       let regex;
-      if (token === 'intern') {
+      if (/^intern(?:s|ships?)?$/.test(token)) {
         regex = /\b(?:intern|interns|internship|internships)\b/i;
-      } else if (token === 'teaching') {
+      } else if (/^(?:teach|teaching|teachers?)$/.test(token)) {
         regex = /\b(?:teaching|teacher|teachers)\b/i;
-      } else if (token === 'faculty') {
+      } else if (/^facult(?:y|ies)$/.test(token)) {
         regex = /\b(?:faculty|faculties)\b/i;
-      } else if (token === 'telecaller' || token === 'tele caller' || token === 'tele-caller') {
-        regex = /\btele[\s\-]?call(?:er|ers|ing)\b/i;
+      } else if (/^tele[\s\-]?call(?:er|ers|ing)?$/.test(token)) {
+        regex = /\btele[\s\-]?call(?:er|ers|ing)?\b/i;
       } else {
-        const words = token.split(/[\s\-/]+/).filter(Boolean);
-        if (words.length === 0) continue;
-        const body = words.map(w => escapeRegex(w)).join('[\\s\\-/]+');
-        const allowPlural = token.length >= 5 && !/(?:s|ed|ing)$/i.test(token) ? 's?' : '';
-        regex = new RegExp(`(?:^|[^a-z0-9])${body}${allowPlural}(?=$|[^a-z0-9])`, 'i');
+        const rawWords = token.split(/[\s\-/]+/).filter(Boolean);
+        if (rawWords.length === 0) continue;
+
+        // Allow singular/plural match even if user typed plural like "night shifts" or short acronyms like "bpo" -> "bpos"
+        const words = rawWords.map((w, idx) => {
+          const isLast = idx === rawWords.length - 1;
+          if (!isLast) return escapeRegex(w);
+          const cleanAlpha = w.replace(/[^a-z0-9]/g, '');
+          if (w.length >= 5 && /s$/i.test(w) && !/(?:ss|us|is|ics|ops|mis|saas|ias|as|process|business)$/i.test(w)) {
+            return `${escapeRegex(w.slice(0, -1))}s?`;
+          }
+          if (cleanAlpha.length >= 3 && !/(?:s|ed|ing)$/i.test(w)) {
+            return `${escapeRegex(w)}s?`;
+          }
+          return escapeRegex(w);
+        });
+
+        // For multi-word phrases >= 6 chars, also match concatenated words like "nightshift" or "voiceprocess"
+        const totalLetters = rawWords.join('').replace(/[^a-z0-9]/g, '').length;
+        const joiner = (rawWords.length >= 2 && totalLetters >= 6) ? '[\\s\\-/]*' : '[\\s\\-/]+';
+        const body = words.join(joiner);
+        regex = new RegExp(`(?:^|[^a-z0-9])${body}(?=$|[^a-z0-9])`, 'i');
       }
       if (regex.test(normalized)) {
         return token;
@@ -383,17 +400,47 @@
     return Boolean(findBlacklistedKeyword(text, blacklistStr));
   }
 
-  // Blocked Companies / Consultancies Filter
+  // Blocked Companies / Consultancies Filter (Boundary-safe for short names, space/suffix tolerant for firms)
   function isCompanyBlocked(companyName, blockedStr) {
     if (!companyName || !blockedStr) return false;
-    const cLower = companyName.toLowerCase().trim();
 
-    const blockedList = blockedStr
-      .split(/[,;]/)
-      .map(b => b.trim().toLowerCase())
+    const cleanCompany = normalizeText(companyName)
+      .toLowerCase()
+      .replace(/[.,&()'"/\\-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanCompany) return false;
+    const compactCompany = cleanCompany.replace(/\s+/g, '');
+
+    const blockedList = String(blockedStr)
+      .split(/[,;\n]/)
+      .map(b => normalizeText(b).toLowerCase().replace(/[.,&()'"/\\-]+/g, ' ').replace(/\s+/g, ' ').trim())
       .filter(b => b.length > 0);
 
-    return blockedList.some(b => cLower.includes(b));
+    const legalSuffixRe = /\s+(?:pvt|private|ltd|limited|inc|llp|llc|corp|corporation|services|solutions|consulting|consultancy|technologies|technology|india|group)+$/g;
+
+    return blockedList.some((b) => {
+      const compactB = b.replace(/\s+/g, '');
+      if (compactB.length <= 4) {
+        // Short tokens (e.g. "EY", "TCS", "HR") require word boundaries so "ey" does not block "Honeywell"
+        const words = b.split(' ').filter(Boolean).map(escapeRegex).join('[\\s\\-.]*');
+        return new RegExp(`(?:^|[^a-z0-9])${words}(?=$|[^a-z0-9])`, 'i').test(cleanCompany);
+      }
+
+      if (cleanCompany.includes(b) || compactCompany.includes(compactB)) {
+        return true;
+      }
+
+      const coreB = b.replace(legalSuffixRe, '').trim();
+      const coreCompactB = coreB.replace(/\s+/g, '');
+      if (coreB && coreB !== b && coreCompactB.length >= 5) {
+        const coreWords = coreB.split(' ').filter(Boolean).map(escapeRegex).join('\\s+');
+        return new RegExp(`(?:^|[^a-z0-9])${coreWords}(?=$|[^a-z0-9])`, 'i').test(cleanCompany) ||
+               compactCompany.includes(coreCompactB);
+      }
+
+      return false;
+    });
   }
 
   // Strict Location Filter & Regional Aliases
