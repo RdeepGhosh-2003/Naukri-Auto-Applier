@@ -740,6 +740,24 @@
         return { success: true };
       }
 
+      // Reject disqualifying chatbot screening questions matching Negative Keywords
+      // (e.g. "Are you comfortable working for US shift, 06.30 pm to 03.30 am IST")
+      if (!isStandalone && settings?.blacklistKeywords && window.NaukriMatcher?.findBlacklistedKeyword && window.NaukriFormFiller?.getChatbotState) {
+        const botState = window.NaukriFormFiller.getChatbotState(container);
+        if (botState && !botState.awaitingBotResponse && botState.latestBotQuestion) {
+          const qText = botState.latestBotQuestion;
+          const asksDisqualifyingCondition = /\b(comfortable|willing|ready|open\s+to|flexible|agree|can\s+you\s+work|okay\s+with|ok\s+with|work(?:ing)?\s+(?:in|for|during)|shift\s+timings?|working\s+hours)\b/i.test(qText);
+          if (asksDisqualifyingCondition) {
+            const matchedKw = window.NaukriMatcher.findBlacklistedKeyword(qText, settings.blacklistKeywords);
+            if (matchedKw) {
+              log(`⏭️ Chatbot screening disqualified ("${matchedKw}"): "${qText.slice(0, 90)}"`, 'warning');
+              window.NaukriFormFiller?.closeModal(container);
+              return { success: false, reason: 'blacklist_question', matchedKeyword: matchedKw };
+            }
+          }
+        }
+      }
+
       // Fill current step fields (pass container)
       const fillRes = await window.NaukriFormFiller?.fillCurrentStep(profile, container);
       if (fillRes?.filled > 0) {
@@ -1102,6 +1120,10 @@
           return markDone('applied');
         } else if (wizardResult.reason === 'halted') {
           return markDone('halted');
+        } else if (wizardResult.reason === 'blacklist_question') {
+          log(`⏭️ Skipped via chatbot screening (Negative Keyword "${wizardResult.matchedKeyword}"): "${title}"`, 'warning');
+          await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'blacklist' } });
+          return markDone('skipped');
         } else {
           // OPPORTUNITY PROTECTION: Auto-save incomplete applications so candidate never loses opportunity
           const failReason = wizardResult.reason === 'unresolved_fields' ? 'Unresolved Screening Questions' :
@@ -1777,6 +1799,44 @@
     }
   });
 
+  function extractJobHighlightsText() {
+    const chunks = [];
+    const seen = new Set();
+    const isExcluded = (el) => Boolean(el?.closest?.(
+      'header, nav, footer, #naukri-auto-applier-pill, [class*="simjobs" i], [class*="might-be-interested" i], [class*="similar-jobs" i], [class*="chatbot" i]'
+    ));
+    const stripSections = (txt) => String(txt || '')
+      .split(/\b(?:job\s+match\s+score|job\s+description|role\s*(?:&|and)\s*responsibilities)\b/i)[0]
+      .replace(/^job\s+highlights\s*:?\s*/i, '')
+      .trim();
+
+    document.querySelectorAll('[class*="job-highlight" i], [class*="jobHighlight" i], [class*="job-highlights" i]').forEach(el => {
+      if (isExcluded(el)) return;
+      const t = stripSections(el.innerText || el.textContent || '');
+      if (t && t.length <= 2500 && !seen.has(t)) {
+        seen.add(t);
+        chunks.push(t);
+      }
+    });
+
+    const headings = document.querySelectorAll('h1, h2, h3, h4, div, p, span');
+    for (const el of headings) {
+      if (isExcluded(el)) continue;
+      if ((el.children?.length || 0) > 1) continue;
+      if (!/^job\s+highlights$/i.test((el.textContent || '').trim())) continue;
+      const box = el.parentElement || el;
+      let t = stripSections(box.innerText || box.textContent || '');
+      if (!t && el.nextElementSibling && !isExcluded(el.nextElementSibling)) {
+        t = stripSections(el.nextElementSibling.innerText || el.nextElementSibling.textContent || '');
+      }
+      if (t && t.length <= 2500 && !seen.has(t)) {
+        seen.add(t);
+        chunks.push(t);
+      }
+    }
+    return chunks.join('\n').trim();
+  }
+
   // Autonomous Detail Page Apply Runner (clicks blue #apply-button, fills drawer, submits, notifies background)
   let detailFlowStarted = false;
   let detailApplyTriggered = false;
@@ -1831,23 +1891,26 @@
       const salMatch = headerText.match(/(\d+.*(?:Lacs|LPA|PA|P\.A\.|Per Annum))/i);
       if (salMatch) salaryText = salMatch[1];
     }
-    const locEl = document.querySelector('.styles_jhc__loc___Du2H, .styles_jhc__location__W_pVs, [class*="jhc__loc" i], [class*="location-container" i], [class*="location" i]');
+    const headerLocEl = headerContainer?.querySelector('.styles_jhc__loc___Du2H, .styles_jhc__location__W_pVs, [class*="jhc__loc" i], [class*="location-container" i], [class*="location" i]');
+    const locEl = headerLocEl || document.querySelector('.styles_jhc__loc___Du2H, .styles_jhc__location__W_pVs, [class*="jhc__loc" i], [class*="location-container" i]');
     let location = (locEl?.textContent || '').trim();
     if (!location) {
       const locAnchor = headerContainer?.querySelector('a[href*="jobs-in-"]');
       if (locAnchor) location = locAnchor.textContent.trim();
     }
-    const expEl = document.querySelector('.styles_jhc__exp__k_giM, [class*="jhc__exp" i], [class*="exp-container" i], [class*="experience" i]');
+    const headerExpEl = headerContainer?.querySelector('.styles_jhc__exp__k_giM, [class*="jhc__exp" i], [class*="exp-container" i], [class*="experience" i]');
+    const expEl = headerExpEl || document.querySelector('.styles_jhc__exp__k_giM, [class*="jhc__exp" i], [class*="exp-container" i]');
     let expText = (expEl?.textContent || '').trim();
-    if (!expText) {
-      const expMatch = headerText.match(/(\d+\s*-\s*\d+\s*(?:years|yrs)|\d+\+?\s*(?:years|yrs))/i);
+    if (!expText || (!/\d/.test(expText) && !/\b(fresher|entry)\b/i.test(expText))) {
+      const expMatch = headerText.match(/(\d+\s*-\s*\d+\s*(?:years|yrs)|\d+\+?\s*(?:years|yrs)|fresher)/i);
       if (expMatch) expText = expMatch[1];
     }
     const postedEl = document.querySelector('.styles_jhc__jd-stats__KrId0, .styles_jhc__stat__vY6jL, [class*="jd-stats" i], [class*="jhc__stat" i], [class*="posted" i]');
     const postedText = (postedEl?.innerText || postedEl?.textContent || headerText).trim();
 
     const jdContainerForContact = document.querySelector('.styles_JDC__dang-inner-html__h0K4t, [class*="job-desc" i], section[class*="description" i], [class*="jd-description" i]');
-    const contactScanText = `${title}\n${company}\n${headerText}\n${jdContainerForContact?.innerText || jdContainerForContact?.textContent || ''}`;
+    const initialHighlightsText = extractJobHighlightsText();
+    const contactScanText = `${title}\n${company}\n${headerText}\n${initialHighlightsText}\n${jdContainerForContact?.innerText || jdContainerForContact?.textContent || ''}`;
     const contactInfo = window.NaukriMatcher?.extractRecruiterContact(contactScanText) || { hasContact: false };
     if (contactInfo.hasContact) {
       log(`📞 Direct Recruiter Contact Detected on Details: ${contactInfo.summary}`, 'success');
@@ -1867,19 +1930,20 @@
     }
 
     try {
-    // Wait up to 3.5s for full JD body to hydrate before re-checking blacklist/company rules
+    // Wait up to 3.5s for full JD body or Job highlights box to hydrate before re-checking blacklist/company/experience rules
     if (!isManual && window.NaukriMatcher) {
       const jdWaitStart = Date.now();
       while (Date.now() - jdWaitStart < 3500) {
         if (isHalted) return finishDetail('skipped', 'halted', false);
         const jdNode = document.querySelector('.styles_JDC__dang-inner-html__h0K4t, [class*="job-desc" i], section[class*="description" i], [class*="jd-description" i]');
-        if (jdNode && (jdNode.textContent || '').trim().length > 40) break;
+        if ((jdNode && (jdNode.textContent || '').trim().length > 40) || extractJobHighlightsText().length > 20) break;
         await sleep(250);
       }
 
       const fullDescEl = document.querySelector('.styles_JDC__dang-inner-html__h0K4t, [class*="job-desc" i], section[class*="description" i], [class*="jd-description" i]');
       const fullJdText = (fullDescEl?.innerText || fullDescEl?.textContent || '').trim();
-      const detailCheckText = `${title}\n${company}\n${location}\n${expText}\n${salaryText}\n${postedText}\n${fullJdText}`;
+      const highlightsText = extractJobHighlightsText();
+      const detailCheckText = `${title}\n${company}\n${location}\n${expText}\n${salaryText}\n${postedText}\n${highlightsText}\n${fullJdText}`;
 
       const detailCompanyCandidates = [
         company,
@@ -1890,7 +1954,7 @@
       if (detailPostedBy?.[1]) detailCompanyCandidates.push(detailPostedBy[1].trim());
 
       if (settings.blockAiSpam !== false) {
-        const spamRes = window.NaukriMatcher.isAiGigSpam(title, company, fullJdText);
+        const spamRes = window.NaukriMatcher.isAiGigSpam(title, company, `${highlightsText}\n${fullJdText}`.trim());
         if (spamRes.isSpam) {
           log(`⏭️ Skipped on details page (AI/Gig Spam: ${spamRes.reason}): "${title}"`, 'warning');
           await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'ai_spam' } });
@@ -1942,7 +2006,7 @@
         }
       }
 
-      const parsedDetailExp = window.NaukriMatcher.parseExperienceRequirement(title, fullJdText, expText);
+      const parsedDetailExp = window.NaukriMatcher.parseExperienceRequirement(title, fullJdText, expText, highlightsText);
       if (parsedDetailExp !== null && settings.userYearsExp !== undefined && parsedDetailExp > Number(settings.userYearsExp)) {
         log(`⏭️ Skipped on details page (Requires ${parsedDetailExp}+ Yrs Exp): "${title}"`, 'warning');
         setBtnUi(`⏭️ Skipped (${parsedDetailExp}+ Yrs)`, '#64748b', false);
@@ -2186,6 +2250,11 @@
       });
       await sleep(1000);
       return finishDetail('applied');
+    } else if (wizardResult.reason === 'blacklist_question') {
+      log(`⏭️ Skipped via chatbot screening (Negative Keyword "${wizardResult.matchedKeyword}"): "${title}"`, 'warning');
+      setBtnUi(`⏭️ Skipped (${wizardResult.matchedKeyword})`, '#64748b', false);
+      await sendRuntimeMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'blacklist' } });
+      return finishDetail('skipped', 'blacklist', false);
     } else {
       const failReason = wizardResult.reason === 'unresolved_fields' ? 'Unresolved Screening Questions' :
                          wizardResult.reason === 'max_steps_exceeded' ? 'Multi-Step Limit' :
@@ -2397,18 +2466,19 @@
     const headerContainer = document.querySelector('.styles_job-header-container___0wLZ, [class*="job-header"], [class*="jd-header"]');
     const headerText = headerContainer ? headerContainer.innerText : '';
 
-    // Wait up to 3.5s for full JD container to hydrate on standalone pages too
+    // Wait up to 3.5s for full JD container or Job highlights box to hydrate on standalone pages too
     const standaloneJdWaitStart = Date.now();
     while (Date.now() - standaloneJdWaitStart < 3500) {
       const jdNode = document.querySelector('.styles_JDC__dang-inner-html__h0K4t, [class*="job-desc" i], section[class*="description" i], [class*="jd-description" i]');
-      if (jdNode && (jdNode.textContent || '').trim().length > 40) break;
+      if ((jdNode && (jdNode.textContent || '').trim().length > 40) || extractJobHighlightsText().length > 20) break;
       await sleep(250);
     }
 
-    const expEl = document.querySelector('.styles_jhc__exp__k_giM, [class*="jhc__exp" i], [class*="exp-container" i], [class*="experience" i]');
+    const headerExpEl = headerContainer?.querySelector('.styles_jhc__exp__k_giM, [class*="jhc__exp" i], [class*="exp-container" i], [class*="experience" i]');
+    const expEl = headerExpEl || document.querySelector('.styles_jhc__exp__k_giM, [class*="jhc__exp" i], [class*="exp-container" i]');
     let expText = (expEl?.textContent || '').trim();
-    if (!expText) {
-      const expMatch = headerText.match(/(\d+\s*-\s*\d+\s*(?:years|yrs)|\d+\+?\s*(?:years|yrs))/i);
+    if (!expText || (!/\d/.test(expText) && !/\b(fresher|entry)\b/i.test(expText))) {
+      const expMatch = headerText.match(/(\d+\s*-\s*\d+\s*(?:years|yrs)|\d+\+?\s*(?:years|yrs)|fresher)/i);
       if (expMatch) expText = expMatch[1];
     }
 
@@ -2419,7 +2489,8 @@
       if (salMatch) salaryText = salMatch[1];
     }
 
-    const locEl = document.querySelector('.styles_jhc__loc___Du2H, .styles_jhc__location__W_pVs, [class*="jhc__loc" i], [class*="location-container" i], [class*="location" i]');
+    const headerLocEl = headerContainer?.querySelector('.styles_jhc__loc___Du2H, .styles_jhc__location__W_pVs, [class*="jhc__loc" i], [class*="location-container" i], [class*="location" i]');
+    const locEl = headerLocEl || document.querySelector('.styles_jhc__loc___Du2H, .styles_jhc__location__W_pVs, [class*="jhc__loc" i], [class*="location-container" i]');
     let location = (locEl?.textContent || '').trim();
     if (!location) {
       const locAnchor = headerContainer?.querySelector('a[href*="jobs-in-"]');
@@ -2431,7 +2502,8 @@
 
     const descEl = document.querySelector('.styles_JDC__dang-inner-html__h0K4t, [class*="job-desc" i], section[class*="description" i], [class*="jd-description" i]');
     const jobDesc = (descEl?.innerText || descEl?.textContent || '').trim();
-    const fullSnippet = `${title}\n${company}\n${location}\n${expText}\n${salaryText}\n${postedText}\n${jobDesc}`;
+    const highlightsText = extractJobHighlightsText();
+    const fullSnippet = `${title}\n${company}\n${location}\n${expText}\n${salaryText}\n${postedText}\n${highlightsText}\n${jobDesc}`;
     const jobUrl = window.location.href.split('#')[0];
     const standaloneUrlKey = normUrlKey(jobUrl);
     const standaloneUrlIdMatch = jobUrl.match(/-(\d{7,15})(?:\?|$)/);
@@ -2445,8 +2517,8 @@
     const standalonePostedBy = `${headerText}\n${postedText}`.match(/(?:posted\s+by|hiring\s+by|recruiter\s*[:\-])\s+([^\n|•]{2,60})/i);
     if (standalonePostedBy?.[1]) standaloneCompanyCandidates.push(standalonePostedBy[1].trim());
 
-    // Recruiter Contact (scoped to header + JD body, not Similar Jobs / footer)
-    const contactInfo = window.NaukriMatcher?.extractRecruiterContact(`${title}\n${company}\n${headerText}\n${jobDesc}`) || { hasContact: false };
+    // Recruiter Contact (scoped to header + highlights + JD body, not Similar Jobs / footer)
+    const contactInfo = window.NaukriMatcher?.extractRecruiterContact(`${title}\n${company}\n${headerText}\n${highlightsText}\n${jobDesc}`) || { hasContact: false };
 
     // Check if already applied (by live badge or ID/URL only — never exact title+company across separate requisitions)
     const alreadyBadge = document.getElementById('already-applied') || document.querySelector('.already-applied, [id*="already-applied"]');
@@ -2468,7 +2540,7 @@
 
     if (window.NaukriMatcher) {
       if (settings.blockAiSpam !== false) {
-        const spam = window.NaukriMatcher.isAiGigSpam(title, company, jobDesc);
+        const spam = window.NaukriMatcher.isAiGigSpam(title, company, `${highlightsText}\n${jobDesc}`.trim());
         if (spam.isSpam) mismatchReason = `AI/Gig Spam: ${spam.reason}`;
       }
       if (!mismatchReason && settings.blockedCompanies) {
@@ -2493,7 +2565,7 @@
         }
       }
       if (!mismatchReason) {
-        const parsedExp = window.NaukriMatcher.parseExperienceRequirement(title, jobDesc, expText);
+        const parsedExp = window.NaukriMatcher.parseExperienceRequirement(title, jobDesc, expText, highlightsText);
         if (parsedExp !== null && settings.userYearsExp !== undefined && parsedExp > Number(settings.userYearsExp)) {
           mismatchReason = `Requires ${parsedExp}+ Yrs Exp (Profile: ${settings.userYearsExp} Yrs)`;
         }

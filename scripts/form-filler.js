@@ -1810,6 +1810,7 @@
     evaluateBestChoice,
     handleCustomDropdowns,
     handleChatbotStep,
+    getChatbotState,
     autoSaveLearnedQA
   };
 

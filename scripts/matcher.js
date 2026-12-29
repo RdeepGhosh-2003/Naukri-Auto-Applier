@@ -260,7 +260,7 @@
     'jobs', 'job', 'role', 'opening', 'openings', 'hiring', 'intern', 'internship'
   ]);
   const NON_IT_ENG_RE = /\b(landscape|civil|structural|mechanical|electrical|hvac|piping|estimation|cad\s*drafting|drafting|industrial|chemical|marine|textile|biomedical|embedded|pcb|hardware)\b/i;
-  const UNRELATED_ANALYST_DOMAINS_RE = /\b(seo|sem|smm|ppc|tax|taxation|gst|transfer\s*pricing|payroll|compliances?|aml|kyc|kyb|conflicts|network|noc|soc|cyber\s*security|cybersecurity|infosec|information\s*security|servicenow|service\s*now|sap|oracle|erp|ar\s+analys\w*|ap\s+analys\w*|accounts\s*payable|accounts\s*receivable|order\s*to\s*cash|o2c|r2r|p2p|ptp|rcm|hospital\s*billing|medical\s*billing|clinical|pharma|hplc|gc-ms|wet\s*lab|qc\s*chemist|lab\s*chemist|microbiology|production\s*support|application\s*support|service\s*desk|help\s*desk|helpdesk|voice\s*process|chat\s*process|bpo|tele\s*call\w*|telecall\w*|staffing|talent\s*acquisition|recruiter|recruitment|hr|human\s*resource|content\s*analys\w*|cultural\s*intelligence|actuarial|claims|equity\s*research|treasury|underwriting|internal\s*audit|procurement|sourcing|sustainability|sustainable\s*operations|gis|vibration|legal|collections?|devops|terraform|kubernetes|aws\s+config\w*)\b/i;
+  const UNRELATED_ANALYST_DOMAINS_RE = /\b(seo|sem|smm|ppc|tax|taxation|gst|transfer\s*pricing|payroll|compliances?|aml|kyc|kyb|conflicts|compensation(?:\s*(?:&|and)\s*benefits)?|c\s*&\s*b|benefits\s+analys\w*|network|noc|soc|cyber\s*security|cybersecurity|infosec|information\s*security|servicenow|service\s*now|sap|oracle|erp|ar\s+analys\w*|ap\s+analys\w*|accounts\s*payable|accounts\s*receivable|order\s*to\s*cash|o2c|r2r|p2p|ptp|rcm|hospital\s*billing|medical\s*billing|clinical|pharma|hplc|gc-ms|wet\s*lab|qc\s*chemist|lab\s*chemist|microbiology|production\s*support|application\s*support|service\s*desk|help\s*desk|helpdesk|voice\s*process|chat\s*process|bpo|tele\s*call\w*|telecall\w*|staffing|talent\s*acquisition|recruiter|recruitment|hr|human\s*resource|content\s*analys\w*|cultural\s*intelligence|actuarial|claims|equity\s*research|treasury|underwriting|internal\s*audit|procurement|sourcing|sustainability|sustainable\s*operations|gis|vibration|legal|collections?|devops|terraform|kubernetes|aws\s+config\w*)\b/i;
 
   function checkSingleRoleTitleRelevance(jobTitle, singleRole) {
     const title = String(jobTitle || '').toLowerCase().replace(/[_/]+/g, ' ');
@@ -538,10 +538,14 @@
   // ============================================================================
   function extractExperienceRangeFromText(text, allowFresherWords = true) {
     if (!text) return null;
-    const clean = normalizeText(text).toLowerCase();
+    // Drop non-requirement phrases about company age / history so "10 years old firm" is not treated as candidate exp
+    const clean = normalizeText(text)
+      .toLowerCase()
+      .replace(/\b\d+(?:\.\d+)?\s*\+?\s*(?:years?|yrs?)\s+(?:old|of\s+excellence|in\s+business|of\s+history|of\s+legacy|serving|since|established)\b/g, ' ');
 
     const expPatterns = [
       /(?:experience|exp)\s*(?:required|needed|mandatory)?\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*(?:to|-|\+)?\s*(\d+(?:\.\d+)?)?\s*(?:years?|yrs?)/i,
+      /(?:exp(?:erience)?\s+in\s+[^.,;\n]{1,40}?\brange\s+)(\d+(?:\.\d+)?)(?:\s*(?:to|-)\s*(\d+(?:\.\d+)?))?\s*(?:years?|yrs?)/i,
       /(\d+(?:\.\d+)?)\s*(?:to|-)\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\s+(?:of\s+)?(?:relevant\s+)?experience)?/i,
       /(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)(?:\s+(?:of\s+)?(?:relevant\s+)?experience)?/i,
       /(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|total\s+|hands[\s\-]?on\s+)?(?:experience|work)/i,
@@ -550,16 +554,19 @@
       /(\d+(?:\.\d+)?)\s*yrs/i
     ];
 
+    let bestRange = null;
     for (const pat of expPatterns) {
       const match = clean.match(pat);
       if (match && match[1]) {
         const min = parseFloat(match[1]);
         const max = match[2] ? parseFloat(match[2]) : min;
         if (!isNaN(min) && min >= 0 && min <= 30) {
-          return { min, max: (!isNaN(max) && max >= min && max <= 30) ? max : min };
+          bestRange = { min, max: (!isNaN(max) && max >= min && max <= 30) ? max : min };
+          break;
         }
       }
     }
+    if (bestRange) return bestRange;
 
     if (allowFresherWords && /\b(fresher|entry level|intern|trainee|no experience required|freshers(?:\s+are)?\s+welcome)\b/i.test(clean)) {
       return { min: 0, max: 0 };
@@ -573,32 +580,50 @@
     return r ? r.min : null;
   }
 
-  function parseExperienceRequirement(title = '', description = '', badge = '') {
-    // 1. Authoritative Naukri badge (e.g. "1-3 Yrs", "0-5 Yrs")
+  function parseExperienceRequirement(title = '', description = '', badge = '', highlights = '') {
+    // 1. Authoritative Naukri badge (e.g. "1-6 Yrs", "2-7 Yrs", "0-5 Yrs")
     const badgeRange = extractExperienceRangeFromText(badge, true);
     if (badgeRange !== null) {
-      // If badge is overly broad (e.g. "0-5 Yrs"), prefer explicit higher JD minimum (e.g. "3-5 years of total experience")
-      if (badgeRange.min === 0 && badgeRange.max >= 4 && description) {
-        const descExplicit = extractExperienceRangeFromText(description, false);
-        if (descExplicit && descExplicit.min > badgeRange.min) {
-          return descExplicit.min;
+      let effectiveMin = badgeRange.min;
+
+      // Always respect explicit higher requirements stated in Naukri's "Job highlights" bullets
+      // (e.g. badge "2-7 years" with highlight "3+ years in Compensation", or "1-6 years" with "2+ years in law firm")
+      if (highlights) {
+        const hlExplicit = extractExperienceRangeFromText(highlights, false);
+        if (hlExplicit && hlExplicit.min > effectiveMin) {
+          effectiveMin = hlExplicit.min;
         }
       }
-      return badgeRange.min;
+
+      // For wide badge spans (e.g. "0-5", "1-6", "2-7", "1-3"), also honor explicit higher JD minimums within the badge cap
+      if (description && (badgeRange.max - badgeRange.min >= 2 || badgeRange.max >= 3)) {
+        const descExplicit = extractExperienceRangeFromText(description, false);
+        if (descExplicit && descExplicit.min > effectiveMin && descExplicit.min <= badgeRange.max) {
+          effectiveMin = descExplicit.min;
+        }
+      }
+
+      return effectiveMin;
     }
 
     // 2. Job title explicit years or fresher hints
     const titleExp = extractMinExperienceFromText(title, true);
     if (titleExp !== null) return titleExp;
 
-    // 3. Description explicit experience patterns (prefer explicit numbers over "intern"/"fresher" mention)
+    // 3. Job highlights (higher priority than generic description prose)
+    if (highlights) {
+      const hlExplicitExp = extractMinExperienceFromText(highlights, false);
+      if (hlExplicitExp !== null) return hlExplicitExp;
+    }
+
+    // 4. Description explicit experience patterns (prefer explicit numbers over "intern"/"fresher" mention)
     const descExplicitExp = extractMinExperienceFromText(description, false);
     if (descExplicitExp !== null) return descExplicitExp;
 
-    const descFresherExp = extractMinExperienceFromText(description, true);
+    const descFresherExp = extractMinExperienceFromText(`${highlights}\n${description}`, true);
     if (descFresherExp !== null) return descFresherExp;
 
-    // 4. Senior role title hints
+    // 5. Senior role title hints
     if (/\b(senior|sr\.|lead|manager|principal|architect|director|head of)\b/i.test(title)) {
       if (!/\b(executive|assistant|junior|jr\.|trainee|associate)\b/i.test(title)) {
         return 4;
