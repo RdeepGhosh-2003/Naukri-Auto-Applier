@@ -34,10 +34,10 @@
 
     const clean = normalizeText(text);
 
-    // 1. Extract Email addresses (trim jammed non-domain words like ".workwhatsapp" or ".comapply")
+    // 1. Extract Email addresses (trim jammed non-domain words like ".workwhatsapp" or ".solutionswhatsapp")
     const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
     const rawEmails = clean.match(emailRegex) || [];
-    const jammedTldRegex = /^([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.(?:com|in|co\.in|org|net|edu|gov|io|ai|co|work|tech|info|biz|me|us|uk))(?:whatsapp|contact|call|apply|hr|email|phone|send|resume|now|here).*$/i;
+    const jammedTldRegex = /^([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.(?:co\.in|co\.uk|com|in|org|net|edu|gov|io|ai|co|work|tech|info|biz|me|us|uk|solutions|digital|consulting|services|online|site|cloud|agency|global|dev|xyz))(?:whatsapp|contact|call|apply|hr|email|phone|send|resume|now|here).*$/i;
     // Filter out common false positives (e.g. image filenames, sdk examples)
     const ignoredEmailDomains = ['example.com', 'sample.com', 'domain.com', 'email.com', 'naukri.com', 'infoedge.in'];
     const emails = Array.from(new Set(rawEmails.map(e => {
@@ -49,9 +49,17 @@
       return domain && !ignoredEmailDomains.includes(domain) && !e.endsWith('.png') && !e.endsWith('.jpg');
     });
 
-    // 2. Extract Indian mobile numbers and contact phone numbers
-    // Matches +91 9876543210, 09876543210, 9876543210, 88888 88888, WhatsApp: 9876543210
+    // 2. Extract Indian mobile numbers and contact phone numbers (ignore Job/Req/Ref IDs)
     const phoneMatches = [];
+    const nonPhonePrefixRe = /\b(?:job\s*id|req(?:uisition)?\s*id|ref(?:erence)?\s*(?:id|no|number)?|order\s*(?:id|no)?|ticket\s*(?:id|no)?|id|code|pin|zip|ctc|salary|emp(?:loyee)?\s*id)\s*[:#\-]?\s*$/i;
+
+    const recordIfNotId = (digits, matchIndex) => {
+      const prefixSlice = clean.slice(Math.max(0, matchIndex - 24), matchIndex);
+      if (nonPhonePrefixRe.test(prefixSlice)) return;
+      if (digits.length === 10 && /^[6-9]/.test(digits)) {
+        phoneMatches.push(digits);
+      }
+    };
 
     // Contextual patterns (call, contact, whatsapp, reach, mobile, ph, hr)
     const contextPhoneRegex = /(?:whatsapp|wa\.me|contact|call|reach|phone|ph|mobile|hr|hiring manager|send resume to)?\s*[:\-]?\s*(?:\+91[\-\s]?)?([6-9]\d{4}[\-\s]?\d{5}|[6-9]\d{9})\b/gi;
@@ -59,9 +67,7 @@
     while ((match = contextPhoneRegex.exec(clean)) !== null) {
       if (match[1]) {
         const rawDigits = match[1].replace(/[\-\s]/g, '');
-        if (rawDigits.length === 10 && /^[6-9]/.test(rawDigits)) {
-          phoneMatches.push(rawDigits);
-        }
+        recordIfNotId(rawDigits, match.index);
       }
     }
 
@@ -69,7 +75,7 @@
     const mobileRegex = /(?:\+?91[\-\s]?)?\b([6-9]\d{9})\b/g;
     while ((match = mobileRegex.exec(clean)) !== null) {
       if (match[1]) {
-        phoneMatches.push(match[1]);
+        recordIfNotId(match[1], match.index);
       }
     }
 
@@ -139,7 +145,7 @@
 
         let score = 0;
 
-        // Strategy 1: Exact or bounded phrase containment
+        // Strategy 1: Exact or word-bounded phrase containment
         if (cleanLabel === key) {
           score = 1.0;
         } else if (key.length <= 4) {
@@ -147,9 +153,12 @@
           if (boundaryRegex.test(cleanLabel)) {
             score = 0.95 + Math.min(0.04, key.length * 0.005);
           }
-        } else if (cleanLabel.includes(key)) {
+        } else if (new RegExp(`\\b${escapeRegex(key)}\\b`, 'i').test(cleanLabel)) {
           score = 0.95 + Math.min(0.04, key.length * 0.001);
-        } else if (cleanLabel.length >= 4 && key.includes(cleanLabel)) {
+        } else if (
+          (cleanLabel.split(' ').length >= 2 || /^(?:city|location|ctc|salary|degree|notice|email|phone|mobile|gender)$/.test(cleanLabel)) &&
+          new RegExp(`\\b${escapeRegex(cleanLabel)}\\b`, 'i').test(key)
+        ) {
           score = 0.92;
         }
 
@@ -212,18 +221,27 @@
   ];
 
   function isAiGigSpam(title = '', company = '', text = '') {
-    const tLower = title.toLowerCase();
-    const cLower = company.toLowerCase();
+    const tLower = String(title || '').toLowerCase();
+    const cLower = String(company || '').toLowerCase();
     const full = `${title} ${text}`.toLowerCase();
 
-    // Check spam companies
-    if (SPAM_COMPANIES.some(sc => cLower.includes(sc) || tLower.includes(sc))) {
+    // Check spam companies with word boundaries (so "appen" does not flag "Appenings")
+    if (SPAM_COMPANIES.some(sc => {
+      const re = new RegExp(`\\b${escapeRegex(sc)}\\b`, 'i');
+      return re.test(cLower) || re.test(tLower);
+    })) {
       return { isSpam: true, reason: 'Known AI annotation/gig platform' };
     }
 
-    // Check gig titles
-    if (GIG_TITLE_KEYWORDS.some(k => tLower.includes(k))) {
+    // Check gig titles (exclude corporate training roles from "data trainer")
+    const isCorporateTrainer = /\bcorporate\b/i.test(tLower) && /\bdata\s+trainer\b/i.test(tLower);
+    if (!isCorporateTrainer && GIG_TITLE_KEYWORDS.some(k => new RegExp(`\\b${escapeRegex(k)}\\b`, 'i').test(tLower))) {
       return { isSpam: true, reason: 'AI annotation/gig job title' };
+    }
+
+    // Also detect explicit gig/annotation roles mentioned in job description
+    if (/\b(ai\s+evaluator|prompt\s+evaluator|rlhf|micro[\s\-]?task(?:ing)?|crowdworker|data\s+annotator|data\s+labeling|model\s+trainer)\b/i.test(full)) {
+      return { isSpam: true, reason: 'AI annotation/gig description' };
     }
 
     // Check hourly dollar rate in Indian job postings
@@ -345,10 +363,20 @@
     return roles.some(role => checkSingleRoleTitleRelevance(title, role));
   }
 
-  // Negative Keywords Blacklist (Flexible separators, stems/plurals, strict boundaries)
+  // Negative Keywords Blacklist (Flexible separators, DOM-glued camel/digit splits, stems/plurals, strict boundaries)
   function findBlacklistedKeyword(text, blacklistStr) {
     if (!text || !blacklistStr) return null;
-    const normalized = normalizeText(text).toLowerCase();
+    const rawNorm = normalizeText(text);
+    const normalized = rawNorm.toLowerCase();
+    // Split DOM-glued tokens like "ExperienceBPOrole" -> "Experience BPO role", "1yrNight Shift" -> "1 yr Night Shift"
+    const boundarySplit = rawNorm
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .replace(/(\d)([A-Za-z])/g, '$1 $2')
+      .replace(/([A-Za-z])(\d)/g, '$1 $2')
+      .replace(/\s+/g, ' ')
+      .toLowerCase()
+      .trim();
 
     const tokens = String(blacklistStr)
       .split(/[,;\n]/)
@@ -389,8 +417,13 @@
         const body = words.join(joiner);
         regex = new RegExp(`(?:^|[^a-z0-9])${body}(?=$|[^a-z0-9])`, 'i');
       }
-      if (regex.test(normalized)) {
+      if (regex.test(normalized) || regex.test(boundarySplit)) {
         return token;
+      }
+      // Match uppercase acronyms glued to lowercase DOM neighbors (e.g. "ExperienceBPOrole")
+      if (/^[a-z]{3,6}$/.test(token)) {
+        const acroRe = new RegExp(`(?:^|[^A-Z])${escapeRegex(token.toUpperCase())}(?![A-Z])`);
+        if (acroRe.test(rawNorm)) return token;
       }
     }
     return null;
@@ -417,7 +450,7 @@
       .map(b => normalizeText(b).toLowerCase().replace(/[.,&()'"/\\-]+/g, ' ').replace(/\s+/g, ' ').trim())
       .filter(b => b.length > 0);
 
-    const legalSuffixRe = /\s+(?:pvt|private|ltd|limited|inc|llp|llc|corp|corporation|services|solutions|consulting|consultancy|technologies|technology|india|group)+$/g;
+    const legalSuffixRe = /(?:\s+(?:pvt|private|ltd|limited|inc|llp|llc|corp|corporation|services|solutions|consulting|consultancy|technologies|technology|india|group))+$/g;
 
     return blockedList.some((b) => {
       const compactB = b.replace(/\s+/g, '');
@@ -443,44 +476,32 @@
     });
   }
 
-  // Strict Location Filter & Regional Aliases
-  function checkLocationMatch(jobLocation, targetLocation) {
-    if (!targetLocation) return true;
-    const target = targetLocation.toLowerCase().trim();
-    const loc = (jobLocation || '').toLowerCase().trim();
+  // Strict Location Filter & Regional Aliases (supports comma-separated multi-city targets)
+  function checkSingleTargetLocation(loc, singleTarget) {
+    const target = singleTarget.toLowerCase().trim();
+    if (!target) return false;
 
-    // 1. Countrywide India
     if (target === 'india' || target === 'all india' || target.includes('all india')) {
       return true;
     }
-
-    // 2. Remote / Hybrid matching
     if (target.includes('remote') && (loc.includes('remote') || loc.includes('work from home') || loc.includes('wfh'))) {
       return true;
     }
 
-    // 3. Delhi NCR Aliases
     const ncrAliases = ['delhi', 'new delhi', 'ncr', 'gurgaon', 'gurugram', 'noida', 'greater noida', 'faridabad', 'ghaziabad'];
     if (ncrAliases.some(alias => target.includes(alias))) {
       return ncrAliases.some(alias => loc.includes(alias)) || loc.includes('remote');
     }
-
-    // 4. Bengaluru / Bangalore
     if (target.includes('bangalore') || target.includes('bengaluru')) {
       return loc.includes('bangalore') || loc.includes('bengaluru') || loc.includes('remote');
     }
-
-    // 5. Mumbai Metropolitan
     if (target.includes('mumbai') || target.includes('navi mumbai') || target.includes('thane')) {
       return loc.includes('mumbai') || loc.includes('navi mumbai') || loc.includes('thane') || loc.includes('remote');
     }
-
-    // 6. Hyderabad / Secunderabad
     if (target.includes('hyderabad') || target.includes('secunderabad')) {
       return loc.includes('hyderabad') || loc.includes('secunderabad') || loc.includes('remote');
     }
 
-    // 7. Direct containment (strip common Indian state names so "Pune, Maharashtra" doesn't match all of Maharashtra)
     const stateNames = new Set([
       'karnataka', 'maharashtra', 'telangana', 'tamil', 'nadu', 'uttar', 'pradesh',
       'haryana', 'west', 'bengal', 'gujarat', 'rajasthan', 'kerala', 'punjab',
@@ -491,14 +512,31 @@
       .split(/[\s,]+/)
       .map(t => t.trim())
       .filter(t => t.length > 2 && !stateNames.has(t));
-    if (cleanTargetTokens.length === 0) return true;
+    if (cleanTargetTokens.length === 0) return false;
     return cleanTargetTokens.some(t => loc.includes(t)) || loc.includes('remote') || loc.includes('work from home');
+  }
+
+  function checkLocationMatch(jobLocation, targetLocation) {
+    if (!targetLocation) return true;
+    const loc = (jobLocation || '').toLowerCase().trim();
+    const stateOnly = new Set([
+      'karnataka', 'maharashtra', 'telangana', 'tamil nadu', 'uttar pradesh',
+      'haryana', 'west bengal', 'gujarat', 'rajasthan', 'kerala', 'punjab',
+      'madhya pradesh', 'andhra pradesh', 'odisha', 'bihar', 'jharkhand',
+      'assam', 'chhattisgarh', 'uttarakhand', 'himachal pradesh', 'goa'
+    ]);
+    const targets = String(targetLocation)
+      .split(/[,;]/)
+      .map(t => t.trim())
+      .filter(t => t.length > 0 && !stateOnly.has(t.toLowerCase()));
+    if (targets.length === 0) return true;
+    return targets.some(t => checkSingleTargetLocation(loc, t));
   }
 
   // ============================================================================
   // 4. EXPERIENCE REQUIREMENT PARSER
   // ============================================================================
-  function extractMinExperienceFromText(text, allowFresherWords = true) {
+  function extractExperienceRangeFromText(text, allowFresherWords = true) {
     if (!text) return null;
     const clean = normalizeText(text).toLowerCase();
 
@@ -506,9 +544,8 @@
       /(?:experience|exp)\s*(?:required|needed|mandatory)?\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*(?:to|-|\+)?\s*(\d+(?:\.\d+)?)?\s*(?:years?|yrs?)/i,
       /(\d+(?:\.\d+)?)\s*(?:to|-)\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\s+(?:of\s+)?(?:relevant\s+)?experience)?/i,
       /(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)(?:\s+(?:of\s+)?(?:relevant\s+)?experience)?/i,
-      /(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+)?experience/i,
-      /minimum\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i,
-      /at least\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i,
+      /(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|total\s+|hands[\s\-]?on\s+)?(?:experience|work)/i,
+      /(?:minimum|min\.?|at\s+least|must\s+have|requires?|with)\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\b/i,
       /(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*yrs/i,
       /(\d+(?:\.\d+)?)\s*yrs/i
     ];
@@ -516,24 +553,39 @@
     for (const pat of expPatterns) {
       const match = clean.match(pat);
       if (match && match[1]) {
-        const val = parseFloat(match[1]);
-        if (!isNaN(val) && val >= 0 && val <= 30) {
-          return val;
+        const min = parseFloat(match[1]);
+        const max = match[2] ? parseFloat(match[2]) : min;
+        if (!isNaN(min) && min >= 0 && min <= 30) {
+          return { min, max: (!isNaN(max) && max >= min && max <= 30) ? max : min };
         }
       }
     }
 
     if (allowFresherWords && /\b(fresher|entry level|intern|trainee|no experience required|freshers(?:\s+are)?\s+welcome)\b/i.test(clean)) {
-      return 0;
+      return { min: 0, max: 0 };
     }
 
     return null;
   }
 
+  function extractMinExperienceFromText(text, allowFresherWords = true) {
+    const r = extractExperienceRangeFromText(text, allowFresherWords);
+    return r ? r.min : null;
+  }
+
   function parseExperienceRequirement(title = '', description = '', badge = '') {
-    // 1. Authoritative Naukri badge (e.g. "1-3 Yrs", "0-5 Yrs") takes highest priority
-    const badgeExp = extractMinExperienceFromText(badge, true);
-    if (badgeExp !== null) return badgeExp;
+    // 1. Authoritative Naukri badge (e.g. "1-3 Yrs", "0-5 Yrs")
+    const badgeRange = extractExperienceRangeFromText(badge, true);
+    if (badgeRange !== null) {
+      // If badge is overly broad (e.g. "0-5 Yrs"), prefer explicit higher JD minimum (e.g. "3-5 years of total experience")
+      if (badgeRange.min === 0 && badgeRange.max >= 4 && description) {
+        const descExplicit = extractExperienceRangeFromText(description, false);
+        if (descExplicit && descExplicit.min > badgeRange.min) {
+          return descExplicit.min;
+        }
+      }
+      return badgeRange.min;
+    }
 
     // 2. Job title explicit years or fresher hints
     const titleExp = extractMinExperienceFromText(title, true);
@@ -557,7 +609,7 @@
   }
 
   // ============================================================================
-  // 5. SALARY PARSER (INR, LPA, P.A., Hybrid & Monthly)
+  // 5. SALARY PARSER (INR, LPA, Cr, P.A., Hybrid & Monthly)
   // ============================================================================
   function parseMonthlySalary(salaryStr) {
     if (!salaryStr || typeof salaryStr !== 'string') return null;
@@ -567,50 +619,80 @@
       return null;
     }
 
-    if (/\bunpaid\b/i.test(lower)) {
+    // Respect negations like "no unpaid internship"
+    if (/\bunpaid\b/i.test(lower) && !/\b(?:no|not)\s+unpaid\b/i.test(lower)) {
       return { minMonthly: 0, maxMonthly: 0, isLpa: false };
     }
 
-    const hasLpaUnit = /\b(lac|lacs|lakh|lakhs|lpa)\b/i.test(lower);
-    const hasAnnualMarker = hasLpaUnit || /\b(p\.?\s*a\.?|per\s*annum|annum|per\s*year|yearly|\/\s*yr)\b/i.test(lower);
-    const hasMonthlyMarker = /\b(p\.?\s*m\.?|per\s*month|monthly|\/\s*month|\/\s*mo)\b/i.test(lower);
-    const hasCurrencyMarker = lower.includes('₹') || /\b(inr|rs\.?)\b/i.test(lower) || /\b\d+(?:\.\d+)?\s*k\b/i.test(lower);
+    // Strip parenthetical add-ons/bonuses, percentages, years, and PF/bond notes before scanning numbers
+    const core = lower
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\+\s*\d+(?:\.\d+)?\s*%[^\n,;+]*/g, ' ')
+      .replace(/\b\d+(?:\.\d+)?\s*%/g, ' ')
+      .replace(/\b(?:19|20)\d{2}\b/g, ' ')
+      .replace(/\b\d+(?:\.\d+)?\s*(?:yrs?|years?|months?\s+bond|bond)\b/g, ' ')
+      .trim();
 
-    if (!hasLpaUnit && !hasAnnualMarker && !hasMonthlyMarker && !hasCurrencyMarker) {
+    const hasCrUnit = /\b(?:cr|crore|crores)\b|\d+(?:\.\d+)?\s*cr\b/i.test(core);
+    const hasLpaUnit = /\b(lac|lacs|lakh|lakhs|lpa)\b|\d+(?:\.\d+)?\s*l(?:\s*(?:p\.?\s*a\.?|per\s*annum|\-|to|$))/i.test(core);
+    const hasAnnualMarker = hasCrUnit || hasLpaUnit || /\b(p\.?\s*a\.?|per\s*annum|annum|per\s*year|yearly)\b|\/\s*(?:yr|year)\b/i.test(core);
+    const hasMonthlyMarker = /\b(p\.?\s*m\.?|per\s*month|monthly)\b|\/\s*(?:month|mo)\b/i.test(core);
+    const hasCurrencyMarker = core.includes('₹') || /\b(inr|rs\.?)\b/i.test(core) || /\b\d+(?:\.\d+)?\s*k\b/i.test(core);
+
+    if (!hasCrUnit && !hasLpaUnit && !hasAnnualMarker && !hasMonthlyMarker && !hasCurrencyMarker) {
       return null;
     }
 
-    // Parse numbers along with optional unit suffix ("50000 - 3 lacs pa", "70000-90000 p.a.", "30k - 40k pm")
-    const tokenRegex = /(\d+(?:\.\d+)?)\s*(lac|lacs|lakh|lakhs|lpa|k)?/gi;
-    const monthlyVals = [];
-    let match;
+    // Extract contiguous salary range only (avoids unrelated trailing numbers like "bonus 50000")
+    const hasKUnit = /\d+(?:\.\d+)?\s*k\b/i.test(core);
+    const rangeMatch = core.match(/(?:₹|inr|rs\.?)?\s*(\d+(?:\.\d+)?)\s*(cr|crores?|lac|lacs|lakh|lakhs|lpa|k|l)?(?:\s*(?:-|to)\s*(?:₹|inr|rs\.?)?\s*(\d+(?:\.\d+)?)\s*(cr|crores?|lac|lacs|lakh|lakhs|lpa|k|l)?)?/i);
+    if (!rangeMatch || !rangeMatch[1]) return null;
 
-    while ((match = tokenRegex.exec(lower)) !== null) {
-      const rawNum = parseFloat(match[1]);
-      if (isNaN(rawNum) || rawNum <= 0) continue;
+    const unitFor = (rawNum, suffix, fallbackSuffix) => {
+      const s = (suffix || '').toLowerCase();
+      if (s) return s;
+      const fb = (fallbackSuffix || '').toLowerCase();
+      if (fb) {
+        if ((fb.startsWith('cr') || fb.startsWith('lac') || fb.startsWith('lakh') || fb === 'lpa' || fb === 'l') && rawNum < 100) return fb;
+        if (fb === 'k' && rawNum < 1000) return fb;
+      }
+      if (hasCrUnit && rawNum < 100) return 'cr';
+      if (hasLpaUnit && rawNum < 100) return 'lpa';
+      if (hasKUnit && rawNum < 1000) return 'k';
+      return '';
+    };
 
-      const suffix = (match[2] || '').toLowerCase();
-      let annualOrMonthlyVal = rawNum;
-      let valIsAnnual = false;
+    const convertToMonthly = (numStr, rawSuffix, peerSuffix) => {
+      const rawNum = parseFloat(numStr);
+      if (isNaN(rawNum) || rawNum <= 0) return null;
+      const eff = unitFor(rawNum, rawSuffix, peerSuffix);
+      let val = rawNum;
+      let isAnnual = false;
 
-      if (suffix.startsWith('lac') || suffix.startsWith('lakh') || suffix === 'lpa') {
-        annualOrMonthlyVal = rawNum * 100000;
-        valIsAnnual = true;
-      } else if (suffix === 'k') {
-        annualOrMonthlyVal = rawNum * 1000;
-        valIsAnnual = hasAnnualMarker && !hasMonthlyMarker;
-      } else if (hasLpaUnit && rawNum < 100) {
-        // e.g. "7-9 Lacs PA" where first number doesn't repeat "Lacs"
-        annualOrMonthlyVal = rawNum * 100000;
-        valIsAnnual = true;
+      if (eff.startsWith('cr')) {
+        val = rawNum * 10000000;
+        isAnnual = true;
+      } else if (eff.startsWith('lac') || eff.startsWith('lakh') || eff === 'lpa' || eff === 'l') {
+        val = rawNum * 100000;
+        isAnnual = true;
+      } else if (eff === 'k') {
+        val = rawNum * 1000;
+        isAnnual = hasAnnualMarker && !hasMonthlyMarker;
       } else {
-        // Plain rupee number like "50000" or "70000" or "400000"
-        if (annualOrMonthlyVal <= 100) continue; // Skip stray small numbers like "10%"
-        valIsAnnual = (hasAnnualMarker && !hasMonthlyMarker) || (!hasMonthlyMarker && annualOrMonthlyVal > 100000);
+        if (val <= 100) return null;
+        isAnnual = (hasAnnualMarker && !hasMonthlyMarker) || (!hasMonthlyMarker && val > 100000);
       }
 
-      const monthly = valIsAnnual ? Math.round(annualOrMonthlyVal / 12) : Math.round(annualOrMonthlyVal);
-      if (monthly > 0) monthlyVals.push(monthly);
+      const monthly = isAnnual ? Math.round(val / 12) : Math.round(val);
+      return monthly > 0 ? monthly : null;
+    };
+
+    const monthlyVals = [];
+    const m1 = convertToMonthly(rangeMatch[1], rangeMatch[2], rangeMatch[4]);
+    if (m1 !== null) monthlyVals.push(m1);
+    if (rangeMatch[3]) {
+      const m2 = convertToMonthly(rangeMatch[3], rangeMatch[4], rangeMatch[2]);
+      if (m2 !== null) monthlyVals.push(m2);
     }
 
     if (monthlyVals.length === 0) return null;
@@ -618,7 +700,7 @@
     return {
       minMonthly: Math.min(...monthlyVals),
       maxMonthly: Math.max(...monthlyVals),
-      isLpa: hasLpaUnit
+      isLpa: hasLpaUnit || hasCrUnit
     };
   }
 
@@ -629,25 +711,21 @@
     if (!text || typeof text !== 'string') return null;
     const lower = text.toLowerCase().trim();
 
-    // 1. Immediate / Today / Hours
-    if (
-      lower.includes('just now') ||
-      lower.includes('today') ||
-      lower.includes('few hours') ||
-      lower.includes('moments ago') ||
-      /\b\d*\s*hours?\s*ago\b/.test(lower) ||
-      /\b\d*\s*(?:mins?|minutes?)\s*ago\b/.test(lower)
-    ) {
-      return 0;
-    }
-
-    if (lower.includes('few days ago')) {
-      return 2;
-    }
-
-    // 2. Day(s) ago: "1 Day Ago", "3 Days Ago", "30+ Days Ago"
+    // Check explicit older ages FIRST so marketing copy like "Apply today!" never masks "Posted 15 days ago"
     if (lower.includes('30+ day') || lower.includes('30+ days') || lower.includes('> 30 days')) {
       return 31;
+    }
+
+    const monthMatch = lower.match(/(\d+)\s*\+?\s*months?\s*ago/);
+    if (monthMatch && monthMatch[1]) {
+      const m = parseInt(monthMatch[1], 10);
+      if (!isNaN(m)) return m * 30;
+    }
+
+    const weekMatch = lower.match(/(\d+)\s*\+?\s*weeks?\s*ago/);
+    if (weekMatch && weekMatch[1]) {
+      const w = parseInt(weekMatch[1], 10);
+      if (!isNaN(w)) return w * 7;
     }
 
     const dayMatch = lower.match(/(\d+)\s*\+?\s*days?\s*ago/);
@@ -656,18 +734,24 @@
       if (!isNaN(d)) return d;
     }
 
-    // 3. Week(s) ago
-    const weekMatch = lower.match(/(\d+)\s*\+?\s*weeks?\s*ago/);
-    if (weekMatch && weekMatch[1]) {
-      const w = parseInt(weekMatch[1], 10);
-      if (!isNaN(w)) return w * 7;
+    if (/\byesterday\b/.test(lower)) {
+      return 1;
     }
 
-    // 4. Month(s) ago
-    const monthMatch = lower.match(/(\d+)\s*\+?\s*months?\s*ago/);
-    if (monthMatch && monthMatch[1]) {
-      const m = parseInt(monthMatch[1], 10);
-      if (!isNaN(m)) return m * 30;
+    if (lower.includes('few days ago')) {
+      return 2;
+    }
+
+    // Immediate / Today / Hours
+    if (
+      lower.includes('just now') ||
+      lower.includes('few hours') ||
+      lower.includes('moments ago') ||
+      /\b\d*\s*hours?\s*ago\b/.test(lower) ||
+      /\b\d*\s*(?:mins?|minutes?)\s*ago\b/.test(lower) ||
+      /\b(?:posted\s+)?today\b/.test(lower)
+    ) {
+      return 0;
     }
 
     return null;

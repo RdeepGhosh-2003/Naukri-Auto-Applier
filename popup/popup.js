@@ -286,7 +286,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const latest = appliedJobs[0];
     dashboardRecentApplied.style.display = 'flex';
     dashboardRecentAppliedLink.textContent = `${latest.title || 'Job'} — ${latest.company || 'Company'}`;
-    dashboardRecentAppliedLink.href = latest.url || '#';
+    dashboardRecentAppliedLink.href = safeHttpUrl(latest.url);
     dashboardRecentAppliedMeta.textContent = latest.appliedAt || 'Applied';
   }
 
@@ -335,7 +335,20 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function escapeHtml(str) {
     if (!str) return '';
-    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function safeHttpUrl(url) {
+    const raw = String(url || '').trim();
+    return /^https?:\/\//i.test(raw) ? raw : '#';
+  }
+
+  function csvCell(val) {
+    let s = String(val ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) {
+      s = `'${s}`;
+    }
+    return `"${s.replace(/"/g, '""')}"`;
   }
 
   function updateFilterWarningBanner() {
@@ -401,14 +414,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     btnPause.addEventListener('click', () => {
       btnPause.disabled = true;
       sessionBadge.textContent = 'Pausing...';
-      chrome.runtime.sendMessage({ action: 'PAUSE_AUTO_APPLY' }, () => {
-        sessionBadge.textContent = 'Paused';
-        sessionBadge.className = 'status-badge status-paused';
-        btnStart.style.display = 'none';
-        btnPause.style.display = 'none';
-        btnResume.style.display = 'inline-flex';
-        btnResume.disabled = false;
-        btnStop.disabled = false;
+      chrome.runtime.sendMessage({ action: 'PAUSE_AUTO_APPLY' }, (res) => {
+        if (res && res.success) {
+          sessionBadge.textContent = 'Paused';
+          sessionBadge.className = 'status-badge status-paused';
+          btnStart.style.display = 'none';
+          btnPause.style.display = 'none';
+          btnResume.style.display = 'inline-flex';
+          btnResume.disabled = false;
+          btnStop.disabled = false;
+        } else {
+          btnPause.disabled = false;
+          chrome.storage.local.get(['autoApplySession']).then(d => updateSessionUI(d.autoApplySession));
+        }
       });
     });
   }
@@ -434,16 +452,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     sessionBadge.textContent = 'Resuming...';
     chrome.runtime.sendMessage({
       action: 'RESUME_AUTO_APPLY'
-    }, () => {
-      btnResume.style.display = 'none';
-      btnResume.disabled = false;
-      btnStart.style.display = 'none';
-      if (btnPause) {
-        btnPause.style.display = 'inline-flex';
-        btnPause.disabled = false;
+    }, (res) => {
+      if (res && res.success) {
+        btnResume.style.display = 'none';
+        btnResume.disabled = false;
+        btnStart.style.display = 'none';
+        if (btnPause) {
+          btnPause.style.display = 'inline-flex';
+          btnPause.disabled = false;
+        }
+        sessionBadge.textContent = 'Running';
+        sessionBadge.className = 'status-badge status-running';
+      } else {
+        btnResume.disabled = false;
+        chrome.storage.local.get(['autoApplySession']).then(d => updateSessionUI(d.autoApplySession));
       }
-      sessionBadge.textContent = 'Running';
-      sessionBadge.className = 'status-badge status-running';
     });
   });
 
@@ -483,16 +506,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     prof.work.targetRole = prof.work.targetRole || {};
     prof.work.targetRole.targetResumeName = ruleTargetResume.value.trim();
 
-    const toStore = { userProfile: prof };
+    await chrome.storage.local.set({ userProfile: prof });
     if (data.autoApplySession && data.autoApplySession.isRunning) {
-      data.autoApplySession.settings = {
-        ...(data.autoApplySession.settings || {}),
-        ...prof.autoApplierSettings
-      };
-      toStore.autoApplySession = data.autoApplySession;
+      chrome.runtime.sendMessage({
+        action: 'UPDATE_SESSION_FIELDS',
+        mergeSettings: prof.autoApplierSettings
+      }).catch(() => {});
     }
-
-    await chrome.storage.local.set(toStore);
     userProfile = prof;
     updateFilterWarningBanner();
   }
@@ -742,18 +762,29 @@ document.addEventListener('DOMContentLoaded', async () => {
       appliedJobsContainer.innerHTML = filteredApplied.map(({ job, origIdx }) => renderJobCard(job, origIdx, 'applied')).join('');
     }
 
-    // Attach individual delete handlers
+    // Attach individual delete handlers (re-read live storage so concurrent crawler saves are never clobbered)
     document.querySelectorAll('.btn-del-job').forEach(btn => {
       btn.addEventListener('click', async (e) => {
         const type = e.currentTarget.dataset.type;
+        const jobId = e.currentTarget.dataset.jobId || '';
+        const jobUrl = e.currentTarget.dataset.jobUrl || '';
         const index = parseInt(e.currentTarget.dataset.idx, 10);
-        if (Number.isNaN(index) || index < 0) return;
-        if (type === 'saved') {
-          if (index < saved.length) saved.splice(index, 1);
-          await chrome.storage.local.set({ savedJobs: saved });
-        } else {
-          if (index < applied.length) applied.splice(index, 1);
-          await chrome.storage.local.set({ appliedJobs: applied });
+        const key = type === 'saved' ? 'savedJobs' : 'appliedJobs';
+        const latest = await chrome.storage.local.get([key]);
+        const arr = latest[key] || [];
+        let removeIdx = -1;
+        if (jobId || jobUrl) {
+          removeIdx = arr.findIndex(j =>
+            (jobId && j.id && String(j.id) === String(jobId)) ||
+            (jobUrl && String(j.url || '') === jobUrl)
+          );
+        }
+        if (removeIdx === -1 && !Number.isNaN(index) && index >= 0 && index < arr.length) {
+          removeIdx = index;
+        }
+        if (removeIdx !== -1) {
+          arr.splice(removeIdx, 1);
+          await chrome.storage.local.set({ [key]: arr });
         }
         renderJobs();
       });
@@ -800,8 +831,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     return `
       <div class="job-card-item">
         <div class="job-card-header">
-          <a href="${escapeHtml(job.url || '#')}" target="_blank" class="job-card-title">${escapeHtml(job.title || 'Untitled Role')}</a>
-          <button class="btn-del-job text-btn" data-type="${type}" data-idx="${idx}" title="Delete listing">🗑️</button>
+          <a href="${escapeHtml(safeHttpUrl(job.url))}" target="_blank" class="job-card-title">${escapeHtml(job.title || 'Untitled Role')}</a>
+          <button class="btn-del-job text-btn" data-type="${type}" data-idx="${idx}" data-job-id="${escapeHtml(job.id || '')}" data-job-url="${escapeHtml(job.url || '')}" title="Delete listing">🗑️</button>
         </div>
         <div class="job-card-company">${escapeHtml(job.company || 'Company')}</div>
         <div class="job-card-meta">
@@ -848,15 +879,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const headers = ['Title', 'Company', 'Location', 'Salary', 'Date', 'URL', 'Reason', 'Recruiter Phone', 'Recruiter Email'];
     const rows = jobs.map(j => [
-      `"${(j.title || '').replace(/"/g, '""')}"`,
-      `"${(j.company || '').replace(/"/g, '""')}"`,
-      `"${(j.location || '').replace(/"/g, '""')}"`,
-      `"${(j.salary || '').replace(/"/g, '""')}"`,
-      `"${(j.appliedAt || j.savedAt || '').replace(/"/g, '""')}"`,
-      `"${(j.url || '').replace(/"/g, '""')}"`,
-      `"${(j.reason || '').replace(/"/g, '""')}"`,
-      `"${(j.contactInfo?.primaryPhone ? '+91 ' + j.contactInfo.primaryPhone : '').replace(/"/g, '""')}"`,
-      `"${(j.contactInfo?.primaryEmail || '').replace(/"/g, '""')}"`
+      csvCell(j.title || ''),
+      csvCell(j.company || ''),
+      csvCell(j.location || ''),
+      csvCell(j.salary || ''),
+      csvCell(j.appliedAt || j.savedAt || ''),
+      csvCell(j.url || ''),
+      csvCell(j.reason || ''),
+      csvCell(j.contactInfo?.primaryPhone ? '+91 ' + j.contactInfo.primaryPhone : ''),
+      csvCell(j.contactInfo?.primaryEmail || '')
     ]);
 
     const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
@@ -918,8 +949,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       const diffDays = Math.round((todayLocal - targetDate) / (1000 * 60 * 60 * 24));
       if (period === 'daily') return diffDays === 0;
-      if (period === 'weekly') return diffDays >= 0 && diffDays <= 7;
-      if (period === 'monthly') return diffDays >= 0 && diffDays <= 30;
+      if (period === 'weekly') return diffDays >= 0 && diffDays < 7;
+      if (period === 'monthly') return diffDays >= 0 && diffDays < 30;
       return true;
     };
 
@@ -940,8 +971,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     });
 
-    // If today is empty, fall back to current session
-    if (totalScanned === 0 && session.stats) {
+    // Only fall back to active session stats for All-Time when analyticsHistory has never been populated
+    if (period === 'all' && Object.keys(history).length === 0 && totalScanned === 0 && session.stats) {
       totalScanned = session.stats.scanned || 0;
       totalApplied = session.stats.applied || 0;
       totalSaved = session.stats.saved || 0;
@@ -1007,7 +1038,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         logsAppliedContainer.innerHTML = applied.map(j => `
           <div class="logs-applied-row">
             <div class="logs-applied-row-top">
-              <a href="${escapeHtml(j.url || '#')}" target="_blank" class="logs-applied-title">${escapeHtml(j.title || 'Untitled Role')}</a>
+              <a href="${escapeHtml(safeHttpUrl(j.url))}" target="_blank" class="logs-applied-title">${escapeHtml(j.title || 'Untitled Role')}</a>
               <span class="job-badge badge-applied">✅ Applied${j.appliedVia ? ` · ${escapeHtml(j.appliedVia)}` : ''}</span>
             </div>
             <div class="logs-applied-sub">
@@ -1063,7 +1094,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       metricSaved.textContent = stats.saved || 0;
       metricSkipped.textContent = stats.skipped || 0;
 
-      const maxJobs = parseInt(ruleMaxJobs.value, 10) || 25;
+      const maxJobs = request.maxJobs || parseInt(ruleMaxJobs.value, 10) || 25;
       progressText.textContent = `${stats.applied || 0} / ${maxJobs} Jobs`;
       const pct = Math.min(100, Math.round(((stats.applied || 0) / maxJobs) * 100));
       progressBarFill.style.width = `${pct}%`;
@@ -1137,6 +1168,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
+      if (changes.userProfile?.newValue) {
+        userProfile = changes.userProfile.newValue;
+        if (document.getElementById('tab-profile')?.classList.contains('active')) {
+          renderQAList();
+        }
+      }
       if (changes.autoApplySession?.newValue) {
         updateSessionUI(changes.autoApplySession.newValue);
       }

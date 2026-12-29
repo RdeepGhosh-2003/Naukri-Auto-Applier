@@ -421,10 +421,11 @@
         const isPureNumeric = /^\d+(?:\.\d+)?$/.test(targetAns);
 
         if (!isPureNumeric) {
-          // Exact or bounded text match for non-numeric answers
+          // Exact or bounded text match for non-numeric answers (prevent 1-char options like "i" matching "immediate")
           const exact = choices.find(c =>
             c.lower === targetAns ||
-            (targetAns.length >= 3 && (c.lower.includes(targetAns) || targetAns.includes(c.lower))) ||
+            (targetAns.length >= 3 && c.lower.includes(targetAns) && new RegExp(`(?:^|[^a-z0-9])${targetAns.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[^a-z0-9])`, 'i').test(c.lower)) ||
+            (c.lower.length >= 3 && targetAns.includes(c.lower) && new RegExp(`(?:^|[^a-z0-9])${c.lower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[^a-z0-9])`, 'i').test(targetAns)) ||
             (targetAns === 'yes' && (c.lower === 'yes' || c.lower.startsWith('yes,'))) ||
             (targetAns === 'no' && (c.lower === 'no' || c.lower.startsWith('no,')))
           );
@@ -476,14 +477,26 @@
       }
     }
 
-    // B. Current City / Location (from profile)
+    // B. Current City / Location (handles both Yes/No confirmation and city-name choice lists)
     if (qLower.includes('located in') || qLower.includes('live in') || qLower.includes('reside in') || qLower.includes('current location') || qLower.includes('current city')) {
       const userCity = (profile.personal?.city || '').toLowerCase().trim();
       if (userCity) {
-        const mentionsCity = qLower.includes(userCity) || (userCity.includes('bengaluru') && qLower.includes('bangalore'));
-        const targetWord = mentionsCity ? 'yes' : 'no';
-        const match = choices.find(c => c.lower === targetWord || c.lower.startsWith(targetWord));
-        if (match) return match;
+        const directCityChoice = choices.find(c =>
+          c.lower === userCity ||
+          (userCity.includes('bengaluru') && (c.lower.includes('bengaluru') || c.lower.includes('bangalore'))) ||
+          (userCity.includes('bangalore') && (c.lower.includes('bengaluru') || c.lower.includes('bangalore'))) ||
+          (userCity.length >= 4 && c.lower.includes(userCity))
+        );
+        if (directCityChoice) return directCityChoice;
+
+        const hasYesNo = choices.some(c => c.lower === 'yes' || c.lower.startsWith('yes,')) &&
+                         choices.some(c => c.lower === 'no' || c.lower.startsWith('no,'));
+        if (hasYesNo) {
+          const mentionsCity = qLower.includes(userCity) || (userCity.includes('bengaluru') && qLower.includes('bangalore'));
+          const targetWord = mentionsCity ? 'yes' : 'no';
+          const match = choices.find(c => c.lower === targetWord || c.lower.startsWith(targetWord));
+          if (match) return match;
+        }
       }
     }
 
@@ -871,13 +884,16 @@
       triggerHumanClick(trigger);
       await new Promise(r => setTimeout(r, 180));
 
-      // Search inside container and document portals
-      const searchScopes = [drop, document];
+      // Search inside the dropdown first, then strictly scoped portal menus (never arbitrary page <li> items)
+      const portalMenus = Array.from(document.querySelectorAll(
+        '[role="listbox"], [role="menu"], [class*="dropdown-menu" i], [class*="dropdownMenu" i], [class*="select-menu" i], [class*="popover" i], [class*="options-list" i]'
+      )).filter(m => isElementVisible(m) && !m.closest('#filter-freshness-menu, header, nav, .srp-jobtuple-wrapper, article.jobTuple, .jobTuple, [data-job-id]'));
+      const searchScopes = [drop, ...portalMenus];
       let clickedOpt = false;
       for (const scope of searchScopes) {
         const options = Array.from(scope.querySelectorAll(
           '[role="option"], li[class*="item" i], div[class*="option" i], [class*="dropdownItem" i], [class*="dropdown-item" i], li'
-        )).filter(opt => isElementVisible(opt) && !opt.closest('#filter-freshness-menu'));
+        )).filter(opt => isElementVisible(opt) && !opt.closest('#filter-freshness-menu, header, nav, .srp-jobtuple-wrapper, article.jobTuple, .jobTuple, [data-job-id]'));
 
         const matchOpt = options.find(opt => {
           const txt = (opt.textContent || '').toLowerCase().trim();
@@ -1191,7 +1207,7 @@
       const numLpa = parseFloat(lpaMatch[1]);
       return isLpaInput ? String(numLpa) : String(Math.round(numLpa * 100000));
     }
-    const numVal = parseFloat(rawStr);
+    const numVal = parseFloat(rawStr.replace(/,/g, ''));
     if (isLpaInput && !isNaN(numVal) && numVal > 10000) {
       return (numVal / 100000).toFixed(1).replace(/\.0$/, '');
     }
@@ -1265,11 +1281,11 @@
         else if (label.includes('linkedin')) valToSet = profile.personal?.linkedin;
         else if (label.includes('github')) valToSet = profile.personal?.github;
         else if (label.includes('gender')) valToSet = profile.personal?.gender;
-        else if (label.includes('city') || label.includes('location')) valToSet = profile.personal?.city;
+        else if ((label.includes('city') || label.includes('location')) && !/\b(relocat|willing|commute|preferred\s+shift)\b/i.test(label)) valToSet = profile.personal?.city;
 
         // Work & Experience Details
         else if (label.includes('current title') || label.includes('designation') || label.includes('current role')) valToSet = profile.work?.currentRole?.jobTitle;
-        else if (label.includes('company') || label.includes('employer') || label.includes('organization')) valToSet = profile.work?.currentRole?.company;
+        else if ((label.includes('company') || label.includes('employer') || label.includes('organization')) && !/\b(why|about|join|reason|interest|describe)\b/i.test(label)) valToSet = profile.work?.currentRole?.company;
         else if ((label.includes('total exp') || label.includes('overall exp') || label.includes('relevant exp') || label.includes('work exp') || label.includes('years of exp') || label === 'experience') && !(window.NaukriMatcher?.isSkillSpecificExperienceQuestion?.(label))) {
           valToSet = profile.work?.currentRole?.yearsExperience;
         }
@@ -1294,13 +1310,18 @@
         isBotFilling = true;
         try {
           if (el.tagName.toLowerCase() === 'select') {
-            for (const opt of el.options) {
-              if (opt.textContent.toLowerCase().includes(String(valToSet).toLowerCase()) || opt.value.toLowerCase().includes(String(valToSet).toLowerCase())) {
-                el.value = opt.value;
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-                filledCount++;
-                break;
-              }
+            const targetLow = String(valToSet).toLowerCase().trim();
+            const opts = Array.from(el.options);
+            const escapedTarget = targetLow.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const boundaryRe = new RegExp(`(?:^|[^a-z0-9])${escapedTarget}(?=$|[^a-z0-9])`, 'i');
+            const chosenOpt =
+              opts.find(opt => opt.textContent.toLowerCase().trim() === targetLow || opt.value.toLowerCase().trim() === targetLow) ||
+              opts.find(opt => boundaryRe.test(opt.textContent.toLowerCase()) || boundaryRe.test(opt.value.toLowerCase())) ||
+              (targetLow.length >= 4 ? opts.find(opt => opt.textContent.toLowerCase().includes(targetLow) || opt.value.toLowerCase().includes(targetLow)) : null);
+            if (chosenOpt) {
+              el.value = chosenOpt.value;
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              filledCount++;
             }
           } else {
             if (setReactInputValue(el, valToSet)) {
@@ -1352,6 +1373,10 @@
       if (el === botState.chatInput) return false;
       if (el.id === 'naukri-btn-instant-apply' || el.closest('#naukri-auto-applier-pill') || el.closest('#naukri-standalone-auto-apply-btn')) return false;
       if (el.closest('header, nav, .search-box, form[name="searchForm"]')) return false;
+      if (!el.required && el.getAttribute('aria-required') !== 'true') {
+        const lbl = getFieldLabelText(el);
+        if (/\boptional\b/i.test(lbl)) return false;
+      }
       return (el.value || '').trim() === '';
     });
     if (textInputs.length > 0) return true;
@@ -1646,10 +1671,13 @@
       '[class*="applySuccess" i], .apply-success, [class*="apply-success" i], [class*="applied-toast" i], ' +
       '[class*="success-msg" i], [class*="applied-msg" i], .msg-success, [class*="toast-success" i], [class*="successToast" i]'
     );
+    const toastNegativeRegex = /\b(not\s+applied|cannot\s+be\s+applied|could\s+not\s+apply|unable\s+to\s+apply|limit|quota|error|fail(?:ed|ure)?|expired|rejected|unsuccessful|incomplete|filters?\s+applied)\b/i;
     for (const node of toastNodes) {
       if (node.closest('#job_desc, [class*="job-desc" i], [class*="simjobs" i]')) continue;
       if (isElementVisible(node) && !drawerHasPendingQuestions) {
-        if (successRegex.test(node.textContent || '') || /applied/i.test(node.textContent || '')) {
+        const nodeText = (node.textContent || '').trim();
+        if (toastNegativeRegex.test(nodeText)) continue;
+        if (successRegex.test(nodeText) || /^applied(?:\s+to\b|\s*!)?$/i.test(nodeText)) {
           return true;
         }
       }

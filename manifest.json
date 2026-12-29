@@ -5,6 +5,7 @@
   "description": "Intelligent autonomous job application assistant for Naukri.com with recruiter contact detection, experience matching, and smart auto-apply.",
   "permissions": [
     "storage",
+    "alarms",
     "activeTab",
     "tabs",
     "notifications"
